@@ -90,9 +90,14 @@ test('重さの計算をすり抜ける GLSL を拒否する', () => {
     'void f(inout highp int k){ k=0; } ' + scene('for(int i=0;i<9;i++){ f(i); }'),
     scene('for(float i=0.;i<8.;i+=1.){ float q=modf(.5, i); }'), scene('for(int i=0;i<9;i++){ i%=2; }'), scene('for(int i=0;i<9;i++){ (i)=0; }'), scene('for(int i=0;i<9;i++){ i>>=1; }'),
     scene('}'), scene('') + ' float g(vec2 p){',
+    'float[1==1?1:1] g(float x); ' + scene('c+=g(1.)[0];') + ' float[1] g(float x){ return float[1](x); }',
+    'float g(vec2 p){ return 1.; } ' + scene('c+=g(1.);') + ' float g(float x){ return fbm(vec2(x)); }',
+    scene('for(int i=0;i<500;i++) if(uv.x>9.){} else { c+=fbm(uv); }'), scene('for(int i=0;i<500;i++) if(uv.x>9.); else c+=fbm(uv);'), scene('for(int i=0;i<9;i++) c+=.1;'),
+    scene(`for(int i=0;i<500;i++){ ${'c=sin(c)+cos(c*2.);'.repeat(40)} }`), scene(`for(int i=0;i<500;i++){ ${'c=c*c+c/3.;'.repeat(100)} }`),
   ]) expect(() => checkVisual(code), code.slice(0, 80)).toThrow();
   for (const code of [
     'struct Hit { float d; vec3 c; }; const float K=max(1.,2.); ' + scene('for(int i=0;i<64;i++){ if(i>=3 && i==3) c+=.1; c+=.01*noise(uv*float(i)); }'),
     'float map(vec3 p){ return length(p)-1.+.1*noise(p.xy); } ' + scene('float t=0.; for(int i=0;i<64;i++){ float d=map(vec3(uv,t-3.)); if(d<.01) break; t+=d; } c+=t*.1; c+=fbm(uv)*fbm(uv+1.);'),
+    'float noise(vec3 p){ return noise(p.xy+p.z); } ' + scene('for(int i=0;i<40;i++){ if(uv.x>0.) c+=.1; else { c+=noise(vec3(uv,float(i))); } }'),
   ]) checkVisual(code);
 });

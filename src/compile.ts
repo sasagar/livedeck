@@ -174,13 +174,18 @@ export function guardLoops(src: string): string {
 }
 
 /** 用意済みの関数の、おおよその重さ */
-const WEIGHTS = { hash: 1, noise: 5, fbm: 25, img: 10, imgTile: 10 };
-const MAX_COST = 8192;
+const WEIGHTS = { hash: 1, noise: 5, fbm: 25, palette: 2, rot: 2, img: 10, imgTile: 10 };
+/** 計算式は、この文字数を組み込み関数1回分と数える */
+const CHARS_PER_UNIT = 20;
+const MAX_COST = 10000;
 const FUNCTION = /^\s*(?:(?:highp|mediump|lowp)\s+)?\w+(?:\s*\[\s*\d*\s*\])?\s+(\w+)\s*\([^()]*\)\s*$/;
 
 /** ループと関数の呼び出しを掛け合わせた、1画素あたりの重さを確かめる。知らない形は通さない */
 function checkCost(src: string) {
   const cost = new Map<string, number>(Object.entries(WEIGHTS));
+  // まだ重さの分からない定義の数。宣言だけ先に書く方法を見落としても、ここで止まる
+  const ahead = new Map<string, number>();
+  for (const m of src.matchAll(/(\w+)\s*\([^()]*\)\s*\{/g)) ahead.set(m[1]!, (ahead.get(m[1]!) ?? 0) + 1);
   let depth = 0, from = 0, name: string | undefined;
   for (let i = 0; i < src.length; i++) {
     if (src[i] === '{' && depth++ === 0) {
@@ -192,30 +197,39 @@ function checkCost(src: string) {
       if (--depth < 0) throw new Error('} が多すぎます');
       if (depth) continue;
       if (name) {
-        const c = bodyCost(src.slice(from, i + 1), cost);
+        ahead.set(name, (ahead.get(name) ?? 0) - 1);
+        const c = bodyCost(src.slice(from, i + 1), cost, ahead);
         if (!(c <= MAX_COST)) throw new Error(`${name} が重すぎます（ループと関数の呼び出しを減らしてください）`);
         cost.set(name, Math.max(c, cost.get(name) ?? 0));
       }
       from = i + 1;
     } else if (src[i] === ';' && depth === 0) {
       // 後ろで定義する関数は重さが分からない
-      if (/^[^=]*\(/.test(src.slice(from, i))) throw new Error('関数は、使う前に中身ごと書いてください');
+      const line = src.slice(from, i);
+      if (/^[^=]*\(/.test(line) || /^[^=]*\[(?!\s*\d*\s*\])/.test(line)) throw new Error('関数は、使う前に中身ごと書いてください');
       from = i + 1;
     }
   }
   if (depth || src.slice(from).trim()) throw new Error('コードが途中で終わっています');
 }
 
-function bodyCost(body: string, cost: Map<string, number>): number {
-  let sum = 1, times = 1, pending = 1; // pending: 直前の for の回数。次の {} か ; までに掛かる
+function bodyCost(body: string, cost: Map<string, number>, ahead: Map<string, number>): number {
+  let sum = 1, times = 1, pending = 1, last = 0; // pending: 直前の for の回数。続く {} に掛かる
   const outer: number[] = [];
   for (const m of body.matchAll(new RegExp(`(?<loop>${LOOP.source})|(?<call>\\w+)\\s*\\(|[{};]`, 'g'))) {
     const { loop, call } = m.groups!;
-    if (loop) { pending *= Number(m[5]) + 1; sum += times * pending; }
-    else if (call) sum += times * pending * (cost.get(call) ?? 0);
+    sum += (times * (m.index - last)) / CHARS_PER_UNIT;
+    last = m.index;
+    if (loop) {
+      if (!/^\s*\{/.test(body.slice(m.index + loop.length))) throw new Error('for の本体は { } で囲んでください');
+      pending = Number(m[5]) + 1;
+      sum += times * pending;
+    } else if (call) {
+      if ((ahead.get(call) ?? 0) > 0) throw new Error(`${call} は、使う前に中身ごと書いてください`);
+      sum += times * (cost.get(call) ?? 1);
+    }
     else if (m[0] === '{') { outer.push(times); times *= pending; pending = 1; }
-    else if (m[0] === '}') { times = outer.pop() ?? 1; pending = 1; }
-    else pending = 1;
+    else if (m[0] === '}') times = outer.pop() ?? 1;
   }
   return sum;
 }
