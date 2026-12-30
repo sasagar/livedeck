@@ -96,7 +96,7 @@ test('重さの計算をすり抜ける GLSL を拒否する', () => {
     scene(`for(int i=0;i<500;i++){ ${'c=sin(c)+cos(c*2.);'.repeat(40)} }`), scene(`for(int i=0;i<500;i++){ ${'c=c*c+c/3.;'.repeat(100)} }`),
   ]) expect(() => checkVisual(code), code.slice(0, 80)).toThrow();
   for (const code of [
-    'struct Hit { float d; vec3 c; }; const float K=max(1.,2.); ' + scene('for(int i=0;i<64;i++){ if(i>=3 && i==3) c+=.1; c+=.01*noise(uv*float(i)); }'),
+    'const float K=max(1.,2.); ' + scene('for(int i=0;i<64;i++){ if(i>=3 && i==3) c+=.1; c+=.01*noise(uv*float(i)); }'),
     'float map(vec3 p){ return length(p)-1.+.1*noise(p.xy); } ' + scene('float t=0.; for(int i=0;i<64;i++){ float d=map(vec3(uv,t-3.)); if(d<.01) break; t+=d; } c+=t*.1; c+=fbm(uv)*fbm(uv+1.);'),
     'float noise(vec3 p){ return noise(p.xy+p.z); } ' + scene('for(int i=0;i<40;i++){ if(uv.x>0.) c+=.1; else { c+=noise(vec3(uv,float(i))); } }'),
   ]) checkVisual(code);
@@ -106,7 +106,8 @@ test('大きな値を丸ごとコピーさせる GLSL を拒否する', () => {
   const scene = (b: string) => `vec3 scene(vec2 uv){ vec3 c=vec3(0.); ${b} return c; }`;
   for (const code of [
     scene('float a[4096], b[4096]; for(int i=0;i<500;i++){ a=b; }'), 'const int N=4096; ' + scene('float x=0., a[N];'), scene('mat4[999] a;'), scene('float a[0x1000];'),
+    'struct S{ mat4 a[4],b[4]; }; ' + scene('S x[4],y[4]; x=y;'), 'struct S{ float a; }; ' + scene(''), scene('c[0]=1.;'),
     scene('mat4 a[4][4][4];'), scene('float a[]=float[](1.,2.);'), 'struct A{ mat4 a,b; }; struct B{ A a,b,c; }; ' + scene(''), `struct A{ ${'mat4 m;'.repeat(40)} }; ` + scene(''),
   ]) expect(() => checkVisual(code), code.slice(0, 80)).toThrow();
-  checkVisual('struct Hit { float d; vec3 c; }; ' + scene('mat2 m=rot(1.); c[0]+=m[0][1]; vec3 k[3]; k[2]=c; c+=k[2];'));
+  checkVisual(scene('mat2 m=rot(1.); c.x+=(m*uv).y;'));
 });

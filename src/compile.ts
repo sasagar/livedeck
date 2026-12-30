@@ -178,7 +178,7 @@ const WEIGHTS = { hash: 1, noise: 5, fbm: 25, palette: 2, rot: 2, img: 10, imgTi
 /** 計算式は、この文字数を組み込み関数1回分と数える */
 const CHARS_PER_UNIT = 20;
 const MAX_COST = 10000;
-const FUNCTION = /^\s*(?:(?:highp|mediump|lowp)\s+)?\w+(?:\s*\[\s*\d*\s*\])?\s+(\w+)\s*\([^()]*\)\s*$/;
+const FUNCTION = /^\s*(?:(?:highp|mediump|lowp)\s+)?\w+\s+(\w+)\s*\([^()]*\)\s*$/;
 
 /** ループと関数の呼び出しを掛け合わせた、1画素あたりの重さを確かめる。知らない形は通さない */
 function checkCost(src: string) {
@@ -191,7 +191,7 @@ function checkCost(src: string) {
     if (src[i] === '{' && depth++ === 0) {
       const head = src.slice(from, i);
       name = head.match(FUNCTION)?.[1];
-      if (!name && !/^\s*struct\s+\w+\s*$/.test(head)) throw new Error(`関数の書き方を読み取れません: ${head.trim().slice(0, 40)}`);
+      if (!name) throw new Error(`関数の書き方を読み取れません: ${head.trim().slice(0, 40)}`);
       from = i;
     } else if (src[i] === '}') {
       if (--depth < 0) throw new Error('} が多すぎます');
@@ -206,7 +206,7 @@ function checkCost(src: string) {
     } else if (src[i] === ';' && depth === 0) {
       // 後ろで定義する関数は重さが分からない
       const line = src.slice(from, i);
-      if (/^[^=]*\(/.test(line) || /^[^=]*\[(?!\s*\d*\s*\])/.test(line)) throw new Error('関数は、使う前に中身ごと書いてください');
+      if (/^[^=]*\(/.test(line)) throw new Error('関数は、使う前に中身ごと書いてください');
       from = i + 1;
     }
   }
@@ -245,10 +245,8 @@ export function checkVisual(code: string): string {
   if (/#/.test(src)) throw new Error('プリプロセッサは使えません');
   if (/\buniform\b|\bvoid\s+main\b/.test(src)) throw new Error('uniform と main は用意済みです');
   if (/\bx_/.test(src)) throw new Error('x_ で始まる名前は使えません');
-  // 大きな配列や入れ子の struct は、短いコードでも丸ごとのコピーが重い
-  if (/\[(?!\s*[0-4]\s*\])/.test(src) || /\]\s*\[[^\]]*\]\s*\[/.test(src)) throw new Error('[ ] の中は 0〜4 の数字だけ使えます（配列は使わず、計算で書いてください）');
-  const structs = [...src.matchAll(/\bstruct\b([^}]*)/g)];
-  if (structs.length > 1 || structs.some((m) => m[1]!.length > 200)) throw new Error('struct は小さいものを1つだけ使えます');
+  // 短いコードでも大きな値を作れて、丸ごとのコピーが重くなる
+  if (/[[\]]|\bstruct\b/.test(src)) throw new Error('配列、[ ]、struct は使えません（成分は v.x のように書いてください）');
   // ループ変数を、関数の中から書き換える書き方
   if (/\b(?:in)?out\b[^,)]*\b(?:int|float)\b/.test(src)) throw new Error('数値の out 引数は使えません');
   if (/\b(?:modf|frexp)\b/.test(src)) throw new Error('modf と frexp は使えません（fract と floor を使ってください）');
