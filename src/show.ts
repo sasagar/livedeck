@@ -43,6 +43,9 @@ export class Show {
     if (media) this.state.images = media.list;
   }
 
+  /** 音楽コードの検査。サーバーでは、時間切れで止められる別スレッド版に差し替える */
+  probe: (code: string) => Promise<void> = async (code) => { compileMusic(code); };
+
   id() { return `c${++this.seq}`; }
 
   log(who: string, text: string, kind: LogLine['kind'] = 'info') {
@@ -356,9 +359,9 @@ export class Show {
   /** 検証に通ったコードだけを、次の区切りに予約する */
   async propose(slot: Slot, code: string, by: string, at?: number, cue?: string): Promise<Result> {
     if (slot === 'visual') {
-      checkVisual(code);
+      code = checkVisual(code); // 検査したものと動かすものを同じにする
       if (this.state.stage) await this.checkOnStage(code);
-    } else if ((PARTS as readonly string[]).includes(slot)) compileMusic(code);
+    } else if ((PARTS as readonly string[]).includes(slot)) await this.probe(code);
     else throw new Error(`知らない担当です: ${slot}`);
 
     if (cue && (this.dropped.has(cue) || this.dropped.has(`${cue}:${slot}`))) return { ok: false, message: '取り下げ済みです' };

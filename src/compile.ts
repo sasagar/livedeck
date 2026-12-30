@@ -18,7 +18,12 @@ const METHODS = new Set((
   'range rangex add sub mul div floor round'
 ).split(' '));
 /** 引数の回数だけイベントが増えるもの */
-const MULTIPLIERS = new Set(['fast', 'ply', 'segment', 'irand']);
+const MULTIPLIERS = new Set(['fast', 'ply', 'segment', 'slow']);
+/** 引数の数だけ内部で繰り返すもの */
+const COUNTS = new Set(['iter', 'every', 'firstOf', 'lastOf', 'chunk', 'euclid', 'euclidRot', 'swingBy', 'swing', 'irand']);
+/** 元の音に写しを重ねるもの */
+const COPIES = new Set(['off', 'superimpose', 'jux']);
+const NUMBER = /\d*\.?\d+/g;
 const LIMITS: Record<string, number> = { gain: 1, velocity: 1, shape: 0.8, delay: 0.8, delayfeedback: 0.8, room: 1, roomsize: 8, resonance: 25, hresonance: 25 };
 const MAX_DENSITY = 2048;
 const MAX_HAPS_PER_BAR = 128;
@@ -36,15 +41,48 @@ export function compileMusic(code: string): any {
     if (n > 1) density *= n;
     if (!(density <= MAX_DENSITY)) throw new Error('音が細かすぎます');
   };
+  // 速くする・遅くする倍率。0.001 で割るのも 1000 倍と同じに数える
+  const speed = (n: number, inverse = false) => {
+    const by = Math.abs(inverse ? 1 / n : n);
+    if (!Number.isFinite(by)) throw new Error('倍率が正しくありません');
+    multiply(by);
+  };
+  let copies = 1;
+  const copy = (n: number) => { if ((copies *= n) > 256) throw new Error('重ねすぎです'); };
   const pattern = (text: string, offset: number) => {
-    if (/\d[eE]\d/.test(text)) throw new Error('指数表記は使えません');
-    for (const m of text.matchAll(/(?:[*!]|\.\.)\s*(\d*\.?\d+)/g)) multiply(Number(m[1]));
-    for (const m of text.matchAll(/[*!]\s*[<[{]([^>\]}]*)/g)) multiply(Math.max(1, ...(m[1]!.match(/\d+/g) ?? []).map(Number)));
+    if (/\d\.?[eE][-+]?\d/.test(text)) throw new Error('指数表記は使えません');
+    for (const m of text.matchAll(/\/\s*(-?\d*\.?\d+)/g)) speed(Number(m[1]), true);
+    // 倍率が <> や [] や {} のときは入れ子もあるので、以降の数字をすべて候補とみなす
+    for (const m of text.matchAll(/([*!/%])\s*[<[{(]/g)) {
+      const all = (text.slice(m.index).match(NUMBER) ?? []).map(Number);
+      if (m[1] === '/') speed(Math.min(1, ...all), true); else speed(Math.max(1, ...all));
+    }
+    for (const m of text.matchAll(/(-?\d+)\s*\.\.\s*(-?\d+)/g)) multiply(Math.abs(Number(m[2]) - Number(m[1])) + 1);
+    if (/\.\.\s*[^\s\d-]/.test(text)) throw new Error('.. は数字どうしで使ってください');
+    for (const m of text.matchAll(/[*!]\s*(-?\d*\.?\d+)/g)) speed(Number(m[1]));
     for (const m of text.matchAll(/\(([^)]*)\)/g)) {
       if ((m[1]!.match(/\d+/g) ?? []).some((d) => Number(d) > 64)) throw new Error('ユークリッドは64まで');
     }
     for (const m of text.matchAll(/[%@]\s*(\d+)/g)) if (Number(m[1]) > 64) throw new Error('% と @ は64まで');
     return miniAt(text, offset); // offset はコード中の発音位置を光らせるため
+  };
+
+  /** 回数や倍率は、書かれた文字ではなく計算後の値で確かめる */
+  const limit = (name: string, nodes: any[], args: any[]) => {
+    args.forEach((arg, i) => {
+      if (typeof arg === 'function') return;
+      const node = nodes[i];
+      const text = typeof node.value === 'string' ? node.value : node.type === 'TemplateLiteral' ? node.quasis[0].value.cooked : undefined;
+      if (typeof arg !== 'number' && text === undefined) {
+        if (name === 'every' || name === 'chunk' || name.endsWith('Of')) return; // 変化のさせ方
+        throw new Error(`.${name} の値は、数か文字で書いてください`);
+      }
+      const numbers = typeof arg === 'number' ? [arg] : (text!.match(NUMBER) ?? []).map(Number);
+      if (!numbers.length) return;
+      if (name === 'slow') speed(Math.min(...numbers.map(Math.abs)), true);
+      else if (MULTIPLIERS.has(name)) speed(Math.max(...numbers.map(Math.abs)));
+      else if (!numbers.every((n: number) => Math.abs(n) <= 128)) throw new Error(`.${name} は128まで`);
+    });
   };
 
   const run = (node: any, env: Map<string, any>): any => {
@@ -84,16 +122,15 @@ export function compileMusic(code: string): any {
         if (callee.type === 'Identifier' && ROOTS.has(callee.name)) {
           const fn = lib[callee.name];
           if (typeof fn !== 'function') throw new Error(`関数ではありません: ${callee.name}`);
+          if (env.size) copy(Math.max(1, args.length)); // x => stack(x, x) は倍々に増えうる
+          if (COUNTS.has(callee.name)) limit(callee.name, node.arguments, args);
           return fn(...args);
         }
         if (callee.type !== 'MemberExpression' || callee.computed) break;
         const name: string = callee.property.name;
         if (!METHODS.has(name)) throw new Error(`使えないメソッドです: .${name}`);
-        if (MULTIPLIERS.has(name)) {
-          const raw = src.slice(node.arguments[0]?.start ?? 0, node.arguments[0]?.end ?? 0);
-          multiply(Math.max(1, ...(raw.match(/\d*\.?\d+/g) ?? []).map(Number)));
-        }
-        if (name.startsWith('euclid') && args.some((a: any) => typeof a === 'number' && Math.abs(a) > 64)) throw new Error('ユークリッドは64まで');
+        if (MULTIPLIERS.has(name) || COUNTS.has(name)) limit(name, node.arguments, args);
+        if (COPIES.has(name)) copy(2);
         const self = run(callee.object, env);
         if (!strudel.isPattern(self) || typeof (self as any)[name] !== 'function') throw new Error(`.${name} は存在しません`);
         return (self as any)[name](...args);
@@ -124,14 +161,17 @@ function clampValue(value: any) {
   return out;
 }
 
-/** GPU を固めやすい書き方を、コンパイル前に弾く */
-export function checkVisual(code: string): void {
-  const src = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+/** GPU を固めやすい書き方を、コンパイル前に弾く。必ず戻り値（コメントを除いた、検査済みのコード）を使うこと */
+export function checkVisual(code: string): string {
+  if (code.includes('\\')) throw new Error('\\ は使えません');
+  const src = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ').trim();
+  if (/\/\*|\*\//.test(src)) throw new Error('コメントが閉じていません');
   if (src.length > 5000) throw new Error('コードが長すぎます（5000文字まで）');
   if (!/vec3\s+scene\s*\(\s*vec2\s+\w+\s*\)/.test(src)) throw new Error('vec3 scene(vec2 uv) を定義してください');
   if (/\b(while|do)\b/.test(src)) throw new Error('while は使えません');
   if (/#/.test(src)) throw new Error('プリプロセッサは使えません');
   if (/\buniform\b|\bvoid\s+main\b/.test(src)) throw new Error('uniform と main は用意済みです');
+  if (/\b(?:in)?out\s+(?:\w+\s+)?(?:int|float)\b/.test(src)) throw new Error('数値の out 引数は使えません'); // ループ変数を外から書き換えられる
   let total = 1;
   const loops = src.match(/\bfor\b/g)?.length ?? 0;
   const bounded = [...src.matchAll(/\bfor\s*\(\s*(?:int|float)\s+(\w+)\s*=\s*[\d.]+\s*;\s*(\w+)\s*<=?\s*(\d+)\.?\d*\s*;\s*(?:(\w+)\s*(?:\+\+|\+=\s*1(?:\.0*)?)|\+\+\s*(\w+))\s*\)/g)]
@@ -145,4 +185,5 @@ export function checkVisual(code: string): void {
     if (writes > heads * 2) throw new Error(`ループ変数 ${m[1]} は書き換えられません`);
   }
   if (total > 512) throw new Error('ループが重すぎます（掛け合わせて512まで）');
+  return src;
 }
