@@ -89,7 +89,7 @@ bun test
 bun run typecheck
 ```
 
-開発には [Claude Code](https://claude.com/claude-code) を使い、[Entire](https://entire.io) で作業記録を手元に残しています。記録には個人の環境の情報が混ざるため、自動ではアップロードしません。
+開発には [Claude Code](https://claude.com/claude-code) を使い、[Entire](https://entire.io) で作業記録を残しています。公開している記録は、このツールについてのやりとりだけを抜き出し、個人の環境の情報とコマンドの出力を省いたものです。記録は自動ではアップロードされません（`entire checkpoint push` を実行したときだけ）。
 
 ## ライセンス
 
