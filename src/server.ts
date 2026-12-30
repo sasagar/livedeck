@@ -68,6 +68,7 @@ async function fromStage(ws: Socket, raw: unknown) {
   if (!m.success) return;
   if (m.data.type !== 'hello' || !m.data.resume) return show.fromStage(m.data as FromStage);
   // 引き継ぐ演奏も、外から届いたものとして確かめ直す
+  show.holdIntake(m.data.resume);
   let resume: Resume | undefined;
   try {
     resume = resumeSchema.parse(m.data.resume) as Resume;

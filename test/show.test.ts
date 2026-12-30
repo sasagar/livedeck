@@ -213,3 +213,15 @@ test('自動の指示は、人の別の指示を取り下げない', async () =>
 test('止めて再生し直した後に届いた古い返事は、遠い小節に置かれない', async () => {
   expect((await show.propose('bass', 'note("a1")', '操作', 200)).bar).toBe(4);
 });
+
+test('引き継ぎを確かめる前に承認制へ戻り、外からの指示では引き継ぎが無効にならない', async () => {
+  const next = new Show(() => {}, () => {}, () => 0);
+  await next.dispatch(code('note("e1")'), 'MCP');
+  next.holdIntake({ intake: 'approve', codes: 'こわれている' });
+  next.fromStage({ type: 'hello' });
+  expect((await next.dispatch(code('note("a1")'), 'MCP')).message).toContain('承認待ち');
+  expect(next.state.parts.bass.code).toBe('note("e1")');
+  const open = new Show(() => {}, () => {}, () => 0);
+  open.holdIntake({ intake: 'open' });
+  expect(open.state.intake).toBe('open');
+});

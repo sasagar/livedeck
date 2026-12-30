@@ -74,7 +74,7 @@ export class Show {
       this.changed();
       return { ok: true, id: item.id, message: '承認待ちに入りました。操作画面で承認されると反映されます' };
     }
-    this.fresh = false;
+    if (trusted) this.fresh = false; // 外からの指示では、演奏の引き継ぎをやめない
     try {
       return await this.run(command, by, trusted);
     } catch (e) {
@@ -432,6 +432,11 @@ export class Show {
       this.setStage(true, m.resume?.bar);
     } else if (m.type === 'checked') this.checks.get(m.id)?.(m.error);
     else this.log('ステージ', m.text.slice(0, 300), 'error');
+  }
+
+  /** 引き継ぎの中身を確かめる前に、承認制だけは先に戻す。引き継ぎに失敗しても、承認なしにはならない */
+  holdIntake(resume: unknown) {
+    if (this.fresh && (resume as Resume | null)?.intake !== 'open') { this.state.intake = 'approve'; this.changed(); }
   }
 
   private adopt(r: Resume) {

@@ -74,7 +74,6 @@ export function compileMusic(code: string): any {
       const node = nodes[i];
       const text = typeof node.value === 'string' ? node.value : node.type === 'TemplateLiteral' ? node.quasis[0].value.cooked : undefined;
       if (typeof arg !== 'number' && text === undefined) {
-        if (name === 'every' || name === 'chunk' || name.endsWith('Of')) return; // 変化のさせ方
         throw new Error(`.${name} の値は、数か文字で書いてください`);
       }
       const numbers = typeof arg === 'number' ? [arg] : (text!.match(NUMBER) ?? []).map(Number);
@@ -161,6 +160,21 @@ function clampValue(value: any) {
   return out;
 }
 
+// 1: 型, 2: 変数, 3: 比べる変数, 4: 上限, 5・6: 増やす変数
+const LOOP = /\bfor\s*\(\s*(int|float)\s+(\w+)\s*=\s*[\d.]+\s*;\s*(\w+)\s*<=?\s*(\d+)\.?\d*\s*;\s*(?:(\w+)\s*(?:\+\+|\+=\s*1(?:\.0*)?)|\+\+\s*(\w+))\s*\)/g;
+
+/** 本体でループ変数を書き換えられても必ず終わるよう、別の回数制限を付ける。GPU に渡す直前に通す */
+export function guardLoops(src: string): string {
+  let n = 0;
+  return src.replace(LOOP, (head, type: string, _name, _in, max: string) => {
+    const c = `x_n${n++}`, cap = Number(max) + 2;
+    const [init, cond, step] = head.slice(head.indexOf('(') + 1, head.lastIndexOf(')')).split(';') as [string, string, string];
+    return type === 'int'
+      ? `for(${init}, ${c}=0;${cond} && ${c}++ < ${cap};${step})`
+      : `for(${init}, ${c}=0.;${cond} && (${c}+=1.) <= ${cap}.;${step})`;
+  });
+}
+
 /** GPU を固めやすい書き方を、コンパイル前に弾く。必ず戻り値（コメントを除いた、検査済みのコード）を使うこと */
 export function checkVisual(code: string): string {
   if (code.includes('\\')) throw new Error('\\ は使えません');
@@ -171,18 +185,18 @@ export function checkVisual(code: string): string {
   if (/\b(while|do)\b/.test(src)) throw new Error('while は使えません');
   if (/#/.test(src)) throw new Error('プリプロセッサは使えません');
   if (/\buniform\b|\bvoid\s+main\b/.test(src)) throw new Error('uniform と main は用意済みです');
-  if (/\b(?:in)?out\s+(?:\w+\s+)?(?:int|float)\b/.test(src)) throw new Error('数値の out 引数は使えません'); // ループ変数を外から書き換えられる
+  if (/\bx_/.test(src)) throw new Error('x_ で始まる名前は使えません');
   let total = 1;
   const loops = src.match(/\bfor\b/g)?.length ?? 0;
-  const bounded = [...src.matchAll(/\bfor\s*\(\s*(?:int|float)\s+(\w+)\s*=\s*[\d.]+\s*;\s*(\w+)\s*<=?\s*(\d+)\.?\d*\s*;\s*(?:(\w+)\s*(?:\+\+|\+=\s*1(?:\.0*)?)|\+\+\s*(\w+))\s*\)/g)]
-    .filter((m) => m[1] === m[2] && m[1] === (m[4] ?? m[5]));
+  const bounded = [...src.matchAll(LOOP)]
+    .filter((m) => m[2] === m[3] && m[2] === (m[5] ?? m[6]));
   if (bounded.length !== loops) throw new Error('for は for(int i=0;i<定数;i++) の形だけ使えます');
   for (const m of bounded) {
-    total *= Math.max(1, Number(m[3]));
-    // ループ変数をどこかで書き換えると止まらなくなりうる
-    const writes = src.match(new RegExp(`\\b${m[1]}\\s*(?:[-+*/]?=(?!=)|\\+\\+|--)|(?:\\+\\+|--)\\s*${m[1]}\\b`, 'g'))?.length ?? 0;
-    const heads = bounded.filter((b) => b[1] === m[1]).length;
-    if (writes > heads * 2) throw new Error(`ループ変数 ${m[1]} は書き換えられません`);
+    total *= Math.max(1, Number(m[4]));
+    // 止まらなくなるのは guardLoops が防ぐ。ここは分かりやすい誤りを先に知らせるため
+    const writes = src.match(new RegExp(`\\b${m[2]}\\s*(?:[-+*/]?=(?!=)|\\+\\+|--)|(?:\\+\\+|--)\\s*${m[2]}\\b`, 'g'))?.length ?? 0;
+    const heads = bounded.filter((b) => b[2] === m[2]).length;
+    if (writes > heads * 2) throw new Error(`ループ変数 ${m[2]} は書き換えられません`);
   }
   if (total > 512) throw new Error('ループが重すぎます（掛け合わせて512まで）');
   return src;

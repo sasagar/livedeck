@@ -1,3 +1,4 @@
+import { guardLoops } from '../compile';
 import { IMAGE_SLOTS, LAYER_MODES, type ImageAsset, type Layer, type Macros } from '../types';
 
 const HEAD = `#version 300 es
@@ -127,7 +128,7 @@ export class Visuals {
       gl.deleteShader(s);
     };
     add(gl.VERTEX_SHADER, '#version 300 es\nvoid main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); gl_Position=vec4(p*2.-1.,0.,1.); }');
-    add(gl.FRAGMENT_SHADER, HEAD + code + TAIL);
+    add(gl.FRAGMENT_SHADER, HEAD + guardLoops(code) + TAIL);
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(program) ?? 'link error');
     return program;
