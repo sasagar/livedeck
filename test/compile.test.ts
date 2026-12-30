@@ -74,7 +74,25 @@ test('ループは、本体で変数を書き換えられても終わるよう�
 
 test('呼び出しが倍々に増える GLSL を拒否する', () => {
   const chain = Array.from({ length: 30 }, (_, i) => `float f${i}(float x){ return ${i ? `f${i - 1}(x)+f${i - 1}(x+1.)` : 'x'}; }`).join('\n');
-  expect(() => checkVisual(`${chain} vec3 scene(vec2 uv){ return vec3(f29(uv.x)); }`)).toThrow('呼び出し');
+  expect(() => checkVisual(`${chain} vec3 scene(vec2 uv){ return vec3(f29(uv.x)); }`)).toThrow('重すぎ');
   expect(() => checkVisual('float g(float x); vec3 scene(vec2 uv){ return vec3(g(uv.x)); } float g(float x){ return x; }')).toThrow();
   checkVisual('const float A=.5; mat2 rot(float a){ return mat2(cos(a),-sin(a),sin(a),cos(a)); } float h(vec2 p){ return fract(sin(p.x)*4e4); } float n(vec2 p){ return h(p)+h(p+1.)+h(p+2.)+h(p+3.); } float fbm(vec2 p){ float v=0.; for(int i=0;i<5;i++){ v+=n(p); p*=2.; } return v; } vec3 scene(vec2 uv){ return vec3(fbm(rot(A)*uv+fbm(uv))); }');
+});
+
+test('重さの計算をすり抜ける GLSL を拒否する', () => {
+  const chain = (param: string) => Array.from({ length: 30 }, (_, i) => `float f${i}(${param}){ return ${i ? `f${i - 1}(z)+f${i - 1}(z)` : '1.'}; }`).join('\n') + ' vec3 scene(vec2 uv){ float z[1]; return vec3(f29(z)); }';
+  const scene = (b: string) => `vec3 scene(vec2 uv){ vec3 c=vec3(0.); ${b} return c; }`;
+  for (const code of [
+    chain('float z[(1)]'), chain('float z[1]'),
+    'float g(float z[(1)]); ' + scene(''), 'float[2] g(float x); ' + scene(''), 'float g(const float x, float y); ' + scene(''),
+    scene('for(int i=0;i<500;i++){ c+=fbm(uv); }'), scene('for(int i=0;i<500;i++) c+=fbm(uv);'),
+    'float a(vec2 p){ float v=0.; for(int i=0;i<20;i++){ v+=fbm(p); } return v; } ' + scene('for(int j=0;j<20;j++){ c+=a(uv); }'),
+    'void f(inout highp int k){ k=0; } ' + scene('for(int i=0;i<9;i++){ f(i); }'),
+    scene('for(float i=0.;i<8.;i+=1.){ float q=modf(.5, i); }'), scene('for(int i=0;i<9;i++){ i%=2; }'), scene('for(int i=0;i<9;i++){ (i)=0; }'), scene('for(int i=0;i<9;i++){ i>>=1; }'),
+    scene('}'), scene('') + ' float g(vec2 p){',
+  ]) expect(() => checkVisual(code), code.slice(0, 80)).toThrow();
+  for (const code of [
+    'struct Hit { float d; vec3 c; }; const float K=max(1.,2.); ' + scene('for(int i=0;i<64;i++){ if(i>=3 && i==3) c+=.1; c+=.01*noise(uv*float(i)); }'),
+    'float map(vec3 p){ return length(p)-1.+.1*noise(p.xy); } ' + scene('float t=0.; for(int i=0;i<64;i++){ float d=map(vec3(uv,t-3.)); if(d<.01) break; t+=d; } c+=t*.1; c+=fbm(uv)*fbm(uv+1.);'),
+  ]) checkVisual(code);
 });

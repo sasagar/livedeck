@@ -173,25 +173,51 @@ export function guardLoops(src: string): string {
   });
 }
 
-/** a が b を2回、b が c を2回…と、呼び出しが倍々に増える書き方を弾く */
-function checkCalls(src: string) {
-  const cost = new Map<string, number>();
-  let depth = 0, from = 0, name = '';
+/** 用意済みの関数の、おおよその重さ */
+const WEIGHTS = { hash: 1, noise: 5, fbm: 25, img: 10, imgTile: 10 };
+const MAX_COST = 8192;
+const FUNCTION = /^\s*(?:(?:highp|mediump|lowp)\s+)?\w+(?:\s*\[\s*\d*\s*\])?\s+(\w+)\s*\([^()]*\)\s*$/;
+
+/** ループと関数の呼び出しを掛け合わせた、1画素あたりの重さを確かめる。知らない形は通さない */
+function checkCost(src: string) {
+  const cost = new Map<string, number>(Object.entries(WEIGHTS));
+  let depth = 0, from = 0, name: string | undefined;
   for (let i = 0; i < src.length; i++) {
     if (src[i] === '{' && depth++ === 0) {
-      name = src.slice(from, i).match(/(\w+)\s*\([^()]*\)\s*$/)?.[1] ?? '';
+      const head = src.slice(from, i);
+      name = head.match(FUNCTION)?.[1];
+      if (!name && !/^\s*struct\s+\w+\s*$/.test(head)) throw new Error(`関数の書き方を読み取れません: ${head.trim().slice(0, 40)}`);
       from = i;
-    } else if (src[i] === '}' && --depth === 0) {
-      let sum = 1;
-      for (const m of src.slice(from, i).matchAll(/(\w+)\s*\(/g)) sum += cost.get(m[1]!) ?? 0;
-      if (sum > 512) throw new Error('関数の呼び出しが多すぎます');
-      if (name) cost.set(name, Math.max(sum, cost.get(name) ?? 0));
+    } else if (src[i] === '}') {
+      if (--depth < 0) throw new Error('} が多すぎます');
+      if (depth) continue;
+      if (name) {
+        const c = bodyCost(src.slice(from, i + 1), cost);
+        if (!(c <= MAX_COST)) throw new Error(`${name} が重すぎます（ループと関数の呼び出しを減らしてください）`);
+        cost.set(name, Math.max(c, cost.get(name) ?? 0));
+      }
       from = i + 1;
     } else if (src[i] === ';' && depth === 0) {
-      if (/\w+\s+\w+\s*\([^=]*\)\s*$/.test(src.slice(from, i))) throw new Error('関数は、使う前に中身ごと書いてください');
+      // 後ろで定義する関数は重さが分からない
+      if (/^[^=]*\(/.test(src.slice(from, i))) throw new Error('関数は、使う前に中身ごと書いてください');
       from = i + 1;
     }
   }
+  if (depth || src.slice(from).trim()) throw new Error('コードが途中で終わっています');
+}
+
+function bodyCost(body: string, cost: Map<string, number>): number {
+  let sum = 1, times = 1, pending = 1; // pending: 直前の for の回数。次の {} か ; までに掛かる
+  const outer: number[] = [];
+  for (const m of body.matchAll(new RegExp(`(?<loop>${LOOP.source})|(?<call>\\w+)\\s*\\(|[{};]`, 'g'))) {
+    const { loop, call } = m.groups!;
+    if (loop) { pending *= Number(m[5]) + 1; sum += times * pending; }
+    else if (call) sum += times * pending * (cost.get(call) ?? 0);
+    else if (m[0] === '{') { outer.push(times); times *= pending; pending = 1; }
+    else if (m[0] === '}') { times = outer.pop() ?? 1; pending = 1; }
+    else pending = 1;
+  }
+  return sum;
 }
 
 /** GPU を固めやすい書き方を、コンパイル前に弾く。必ず戻り値（コメントを除いた、検査済みのコード）を使うこと */
@@ -205,6 +231,9 @@ export function checkVisual(code: string): string {
   if (/#/.test(src)) throw new Error('プリプロセッサは使えません');
   if (/\buniform\b|\bvoid\s+main\b/.test(src)) throw new Error('uniform と main は用意済みです');
   if (/\bx_/.test(src)) throw new Error('x_ で始まる名前は使えません');
+  // ループ変数を、関数の中から書き換える書き方
+  if (/\b(?:in)?out\b[^,)]*\b(?:int|float)\b/.test(src)) throw new Error('数値の out 引数は使えません');
+  if (/\b(?:modf|frexp)\b/.test(src)) throw new Error('modf と frexp は使えません（fract と floor を使ってください）');
   let total = 1;
   const loops = src.match(/\bfor\b/g)?.length ?? 0;
   const bounded = [...src.matchAll(LOOP)]
@@ -213,11 +242,11 @@ export function checkVisual(code: string): string {
   for (const m of bounded) {
     total *= Math.max(1, Number(m[4]));
     // 止まらなくなるのは guardLoops が防ぐ。ここは分かりやすい誤りを先に知らせるため
-    const writes = src.match(new RegExp(`\\b${m[2]}\\s*(?:[-+*/]?=(?!=)|\\+\\+|--)|(?:\\+\\+|--)\\s*${m[2]}\\b`, 'g'))?.length ?? 0;
+    const writes = src.match(new RegExp(`\\b${m[2]}[\\s)]*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\\+\\+|--)|(?:\\+\\+|--)[\\s(]*${m[2]}\\b`, 'g'))?.length ?? 0;
     const heads = bounded.filter((b) => b[2] === m[2]).length;
     if (writes > heads * 2) throw new Error(`ループ変数 ${m[2]} は書き換えられません`);
   }
   if (total > 512) throw new Error('ループが重すぎます（掛け合わせて512まで）');
-  checkCalls(src);
+  checkCost(src);
   return src;
 }
