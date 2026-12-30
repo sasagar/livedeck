@@ -1,0 +1,26 @@
+:root { --drums: #ff8a3d; --bass: #ffd34d; --synth: #5ce0c6; font-family: ui-monospace, "SF Mono", Menlo, "Hiragino Sans", monospace; color: #fff; background: #000; }
+* { box-sizing: border-box; margin: 0; }
+body { height: 100vh; overflow: hidden; cursor: none; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; }
+#caption { position: fixed; left: 2vw; bottom: 2vh; display: flex; align-items: center; gap: .9em; font-size: clamp(10px, .8vw, 15px); text-shadow: 0 0 6px #000, 0 0 2px #000; }
+#next { opacity: .6; font-variant-numeric: tabular-nums; } #next:not(:empty)::before { content: "→ "; }
+#crew { display: flex; gap: 5px; padding: 4px; border-radius: 99px; border: 1px solid transparent; }
+#caption.auto #crew { border-color: rgb(255 255 255 / calc(.3 + .6 * var(--beat, 0))); }
+#crew i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); opacity: .35; --c: #fff; }
+#crew [data-role=drums] { --c: var(--drums); } #crew [data-role=bass] { --c: var(--bass); } #crew [data-role=synth] { --c: var(--synth); } #crew [data-role=visual] { --c: #8fb4ff; }
+#crew .busy { opacity: 1; box-shadow: 0 0 8px 1px var(--c); }
+#code { position: fixed; inset: auto 2vw calc(2vh + 34px) 2vw; display: flex; justify-content: space-between; gap: 4vw; align-items: end; }
+#music { display: grid; gap: 4px; max-width: 46vw; }
+pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+#music pre { --c: var(--drums); font-size: clamp(10px, .78vw, 15px); line-height: 1.45; padding: .25em .7em; background: #0008; box-shadow: inset 2px 0 0 var(--c); justify-self: start; }
+#music pre[data-part=bass] { --c: var(--bass); }
+#music pre[data-part=synth] { --c: var(--synth); }
+#music pre.muted { opacity: .35; text-decoration: line-through; }
+#glsl { font-size: clamp(8px, .55vw, 11px); line-height: 1.4; max-height: 32vh; max-width: 32vw; overflow: hidden; padding: .6em; background: #0006; color: #cfe3ff; }
+pre.fresh { animation: fresh 1.2s ease-out; }
+@keyframes fresh { from { background: #fff; color: #000; } }
+::highlight(hit) { background: #fff; color: #000; }
+[hidden] { display: none !important; }
+#gate { position: fixed; inset: 0; width: 100%; display: grid; place-content: center; gap: 1em; text-align: center; background: #000c; color: #fff; border: 0; cursor: pointer; font: 16px/1.7 "Hiragino Sans", system-ui, sans-serif; }
+#gate strong { font-size: 32px; }
+@media (prefers-reduced-motion: reduce) { pre.fresh { animation: none; } }

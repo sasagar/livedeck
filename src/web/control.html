@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>livedeck 操作</title>
+<link rel="stylesheet" href="./control.css">
+<header>
+  <button id="play" class="big" title="停止はすぐに音が切れます">再生</button>
+  <span id="finish"><button id="end">締める</button><select id="bars" aria-label="終わるまでの長さ"><option value="16">16小節かけて<option value="8" selected>8小節かけて<option value="4">4小節かけて<option value="0">次の頭で一打</select></span>
+  <div id="clock"><b>0</b><i></i><span></span></div>
+  <label>BPM <input id="bpm" type="number" min="60" max="200"></label>
+  <label>区切り <select id="quantum"><option>1<option>2<option>4<option>8<option>16</select> 小節</label>
+  <label><input id="auto" type="checkbox"> AIが展開を作る</label>
+  <label><input id="autoFx" type="checkbox"> FXを自動で動かす</label>
+  <label><input id="approve" type="checkbox"> 外部の指示は承認制</label>
+  <label><input id="showCode" type="checkbox"> コードを客席に見せる</label>
+  <button id="blackout">暗転</button>
+  <a href="/stage" target="_blank">ステージを開く</a>
+</header>
+<p id="offline" role="status"></p>
+<main>
+  <section id="ask">
+    <form id="direct">
+      <select id="target" aria-label="宛先"><option value="">全員（指揮者が判断）<option value="drums">ドラム<option value="bass">ベース<option value="synth">シンセ<option value="visual">映像</select>
+      <input id="text" autocomplete="off" maxlength="400" placeholder="例: もっと暗く、ドラムを抜いて溜めを作って">
+      <button>指示する</button>
+    </form>
+    <div id="cues">
+      <article id="now"><h2>いま</h2><p></p><small></small></article>
+      <article id="next"><h2>つぎ</h2><ul></ul></article>
+      <article id="steer"><h2>自動</h2><p></p><button id="advance">次の展開へ</button><button id="keep">あと16小節このまま</button></article>
+    </div>
+    <div id="crew"></div>
+  </section>
+  <section id="tracks"></section>
+  <aside>
+    <div class="pads"><div class="pad" data-x="filter" data-y="crush" data-center><span>← こもる　音　軽くなる →<br>↑ 粗く</span><i></i></div>
+    <div class="pad" data-x="kaleido" data-y="glitch"><span>映像　→ 万華鏡<br>↑ 崩す</span><i></i></div></div>
+    <label class="row">響き <input id="space" type="range" min="0" max="1" step="0.01"></label>
+    <label class="row"><input id="hold" type="checkbox"> パッドを離しても戻さない</label>
+    <h2>FXの動き</h2><div id="gestures"></div><ul id="moves"></ul>
+    <h2>画像素材</h2>
+    <label id="drop">画像をここに落とすか、クリックして選ぶ（8枚まで）<input id="files" type="file" accept="image/*" multiple></label>
+    <p id="upload" role="status"></p>
+    <div id="images"></div>
+    <label class="row">濃さ <input id="image" type="range" min="0" max="1" step="0.01"></label>
+    <div class="row"><select id="mode" aria-label="画像の出し方"><option value="center">中央に出す<option value="full">全面に広げる<option value="tile">敷き詰める<option value="mask">形で抜く</select>
+    <select id="every" aria-label="画像の切り替え"><option value="0.25">1拍ごと<option value="0.5">2拍ごと<option value="1">1小節ごと<option value="2">2小節ごと<option value="4">4小節ごと<option value="8">8小節ごと</select></div>
+    <h2>承認待ち</h2><ul id="inbox"></ul>
+    <h2>記録</h2><ol id="log"></ol>
+  </aside>
+</main>
+<footer><a href="https://github.com/sasagar/livedeck" target="_blank" rel="noreferrer">ソースコード（AGPL-3.0-or-later）</a></footer>
+<script type="module" src="./control.ts"></script>
+</html>
