@@ -4,7 +4,7 @@ import { checkVisual, compileMusic } from './compile';
 import { ENDING_BARS, finalBar, TAIL } from './ending';
 import { DEFAULT_PARTS, DEFAULT_VISUAL } from './defaults';
 import type { Media } from './media';
-import { AUTO, LAYER_EVERY, LAYER_MODES, PARTS, type Change, type Command, type Cue, type FromStage, type InboxItem, type LogLine, type Macros, type Resume, type Settings, type Slot, type State, type ToStage } from './types';
+import { AUTO, OPERATOR, LAYER_EVERY, LAYER_MODES, PARTS, type Change, type Command, type Cue, type FromStage, type InboxItem, type LogLine, type Macros, type Resume, type Settings, type Slot, type State, type ToStage } from './types';
 
 export interface Result { ok: boolean; message: string; id?: string; bar?: number }
 export interface Director { direct(text: string, by: string, target?: Slot): Promise<Result>; tick(bar: number): void; advance(): void }
@@ -74,7 +74,7 @@ export class Show {
       this.changed();
       return { ok: true, id: item.id, message: '承認待ちに入りました。操作画面で承認されると反映されます' };
     }
-    if (trusted) this.fresh = false; // 外からの指示では、演奏の引き継ぎをやめない
+    if (trusted && by === OPERATOR) this.fresh = false; // 外からの指示や、それを受けた AI の操作では、引き継ぎをやめない
     try {
       return await this.run(command, by, trusted);
     } catch (e) {

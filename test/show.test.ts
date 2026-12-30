@@ -14,7 +14,7 @@ beforeEach(async () => {
   sent = []; now = 0;
   show = new Show((m) => { sent.push(m); if (m.type === 'check') queueMicrotask(() => show.fromStage({ type: 'checked', id: m.id, error: m.code.includes('bad') ? 'GLSL error' : undefined })); }, () => {}, () => now);
   show.setStage(true);
-  await show.dispatch({ type: 'settings', settings: { playing: true } }, 't', true);
+  await show.dispatch({ type: 'settings', settings: { playing: true } }, '操作', true);
 });
 const code = (c: string, slot: 'bass' | 'visual' = 'bass') => ({ type: 'code' as const, slot, code: c });
 
@@ -217,6 +217,7 @@ test('止めて再生し直した後に届いた古い返事は、遠い小節�
 test('引き継ぎを確かめる前に承認制へ戻り、外からの指示では引き継ぎが無効にならない', async () => {
   const next = new Show(() => {}, () => {}, () => 0);
   await next.dispatch(code('note("e1")'), 'MCP');
+  await next.dispatch({ type: 'mix', macros: { space: 0 } }, 'MCP', true); // 外からの指示を受けた AI の操作
   next.holdIntake({ intake: 'approve', codes: 'こわれている' });
   next.fromStage({ type: 'hello' });
   expect((await next.dispatch(code('note("a1")'), 'MCP')).message).toContain('承認待ち');

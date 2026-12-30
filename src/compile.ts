@@ -163,16 +163,35 @@ function clampValue(value: any) {
 // 1: 型, 2: 変数, 3: 比べる変数, 4: 上限, 5・6: 増やす変数
 const LOOP = /\bfor\s*\(\s*(int|float)\s+(\w+)\s*=\s*[\d.]+\s*;\s*(\w+)\s*<=?\s*(\d+)\.?\d*\s*;\s*(?:(\w+)\s*(?:\+\+|\+=\s*1(?:\.0*)?)|\+\+\s*(\w+))\s*\)/g;
 
-/** 本体でループ変数を書き換えられても必ず終わるよう、別の回数制限を付ける。GPU に渡す直前に通す */
+/** 1画素で回せるループの合計。超えたら途中で抜ける */
+const MAX_STEPS = 8192;
+/** 入れ子でも、本体で変数を書き換えられても必ず終わるよう、全ループ共通の回数制限を付ける。GPU に渡す直前に通す */
 export function guardLoops(src: string): string {
-  let n = 0;
-  return src.replace(LOOP, (head, type: string, _name, _in, max: string) => {
-    const c = `x_n${n++}`, cap = Number(max) + 2;
-    const [init, cond, step] = head.slice(head.indexOf('(') + 1, head.lastIndexOf(')')).split(';') as [string, string, string];
-    return type === 'int'
-      ? `for(${init}, ${c}=0;${cond} && ${c}++ < ${cap};${step})`
-      : `for(${init}, ${c}=0.;${cond} && (${c}+=1.) <= ${cap}.;${step})`;
+  return 'int x_steps=0; ' + src.replace(LOOP, (head) => {
+    const [init, cond, step] = head.split(';') as [string, string, string];
+    return `${init};${cond} && x_steps++ < ${MAX_STEPS};${step}`;
   });
+}
+
+/** a が b を2回、b が c を2回…と、呼び出しが倍々に増える書き方を弾く */
+function checkCalls(src: string) {
+  const cost = new Map<string, number>();
+  let depth = 0, from = 0, name = '';
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === '{' && depth++ === 0) {
+      name = src.slice(from, i).match(/(\w+)\s*\([^()]*\)\s*$/)?.[1] ?? '';
+      from = i;
+    } else if (src[i] === '}' && --depth === 0) {
+      let sum = 1;
+      for (const m of src.slice(from, i).matchAll(/(\w+)\s*\(/g)) sum += cost.get(m[1]!) ?? 0;
+      if (sum > 512) throw new Error('関数の呼び出しが多すぎます');
+      if (name) cost.set(name, Math.max(sum, cost.get(name) ?? 0));
+      from = i + 1;
+    } else if (src[i] === ';' && depth === 0) {
+      if (/\w+\s+\w+\s*\([^=]*\)\s*$/.test(src.slice(from, i))) throw new Error('関数は、使う前に中身ごと書いてください');
+      from = i + 1;
+    }
+  }
 }
 
 /** GPU を固めやすい書き方を、コンパイル前に弾く。必ず戻り値（コメントを除いた、検査済みのコード）を使うこと */
@@ -199,5 +218,6 @@ export function checkVisual(code: string): string {
     if (writes > heads * 2) throw new Error(`ループ変数 ${m[2]} は書き換えられません`);
   }
   if (total > 512) throw new Error('ループが重すぎます（掛け合わせて512まで）');
+  checkCalls(src);
   return src;
 }

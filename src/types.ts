@@ -17,6 +17,8 @@ export interface Track { code: string; by: string; mute: boolean }
 export interface Change { id: string; slot: Slot; code: string; bar: number; by: string; cue?: string }
 /** 自動進行が出した指示の by。人の指示があると取り下げられる */
 export const AUTO = '自動';
+/** 操作画面から直接来た指示の by。MCP と HTTP の名前には必ず接頭辞が付くので、かぶらない */
+export const OPERATOR = '操作';
 /** 1つの指示が、考える → 予約 → 反映 と進む様子。画面の「いま」「つぎ」はこれを出す */
 export interface Cue {
   id: string; by: string; text: string; /** 客席に出す短い言葉。指揮者が決めるまで空 */ caption: string;

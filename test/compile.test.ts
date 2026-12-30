@@ -68,6 +68,13 @@ test('検査が終わらないコードは打ち切られ、次の検査は続�
 
 test('ループは、本体で変数を書き換えられても終わるよう回数を数える', () => {
   expect(guardLoops('for(int i=0;i<9;i++){ for (float j=0.; j<=4.; j+=1.) c+=j; }'))
-    .toBe('for(int i=0, x_n0=0;i<9 && x_n0++ < 11;i++){ for(float j=0., x_n1=0.; j<=4. && (x_n1+=1.) <= 6.; j+=1.) c+=j; }');
-  expect(() => checkVisual('vec3 scene(vec2 uv){ int x_n0=0; return vec3(0.); }')).toThrow();
+    .toBe('int x_steps=0; for(int i=0;i<9 && x_steps++ < 8192;i++){ for (float j=0.; j<=4. && x_steps++ < 8192; j+=1.) c+=j; }');
+  expect(() => checkVisual('vec3 scene(vec2 uv){ int x_steps=0; return vec3(0.); }')).toThrow();
+});
+
+test('呼び出しが倍々に増える GLSL を拒否する', () => {
+  const chain = Array.from({ length: 30 }, (_, i) => `float f${i}(float x){ return ${i ? `f${i - 1}(x)+f${i - 1}(x+1.)` : 'x'}; }`).join('\n');
+  expect(() => checkVisual(`${chain} vec3 scene(vec2 uv){ return vec3(f29(uv.x)); }`)).toThrow('呼び出し');
+  expect(() => checkVisual('float g(float x); vec3 scene(vec2 uv){ return vec3(g(uv.x)); } float g(float x){ return x; }')).toThrow();
+  checkVisual('const float A=.5; mat2 rot(float a){ return mat2(cos(a),-sin(a),sin(a),cos(a)); } float h(vec2 p){ return fract(sin(p.x)*4e4); } float n(vec2 p){ return h(p)+h(p+1.)+h(p+2.)+h(p+3.); } float fbm(vec2 p){ float v=0.; for(int i=0;i<5;i++){ v+=n(p); p*=2.; } return v; } vec3 scene(vec2 uv){ return vec3(fbm(rot(A)*uv+fbm(uv))); }');
 });
