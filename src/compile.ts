@@ -245,6 +245,10 @@ export function checkVisual(code: string): string {
   if (/#/.test(src)) throw new Error('プリプロセッサは使えません');
   if (/\buniform\b|\bvoid\s+main\b/.test(src)) throw new Error('uniform と main は用意済みです');
   if (/\bx_/.test(src)) throw new Error('x_ で始まる名前は使えません');
+  // 大きな配列や入れ子の struct は、短いコードでも丸ごとのコピーが重い
+  if (/\[(?!\s*[0-4]\s*\])/.test(src) || /\]\s*\[[^\]]*\]\s*\[/.test(src)) throw new Error('[ ] の中は 0〜4 の数字だけ使えます（配列は使わず、計算で書いてください）');
+  const structs = [...src.matchAll(/\bstruct\b([^}]*)/g)];
+  if (structs.length > 1 || structs.some((m) => m[1]!.length > 200)) throw new Error('struct は小さいものを1つだけ使えます');
   // ループ変数を、関数の中から書き換える書き方
   if (/\b(?:in)?out\b[^,)]*\b(?:int|float)\b/.test(src)) throw new Error('数値の out 引数は使えません');
   if (/\b(?:modf|frexp)\b/.test(src)) throw new Error('modf と frexp は使えません（fract と floor を使ってください）');
