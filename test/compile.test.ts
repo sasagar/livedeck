@@ -146,3 +146,11 @@ test('試し演奏より後の小節に隠した大量の音を拒否する', ()
   for (const code of [`s("<~ ~ ~ ~ ~ ~ ~ ~ ${late(60)}>")`, `s("<~!8 ${late(5)}>")`, `stack(${Array(3).fill('stack(s("<~!8 bd*1500>"), s("<~!8 hh*1500>"))').join(',')})`, 's("<~!8 [bd*1000,hh*1000]>").gain("[1 1 1]*4").ply(2).fast(3)'])
     expect(() => compileMusic(code), code.slice(0, 60)).toThrow();
 });
+test('和音の値、struct、ユークリッドで音を増やす書き方も数える', () => {
+  const chord = (n: number, x: string) => `<1!8 [${Array(n).fill(x).join(',')}]>`;
+  for (const code of [
+    `s("bd*4").gain("${chord(40, '.5')}").pan("${chord(40, '.5')}").lpf("${chord(12, '900')}")`, `s("bd*4").every(1, x => x.gain("${chord(40, '.5')}").pan("${chord(40, '.5')}").lpf("${chord(12, '900')}"))`,
+    `s("<bd!8 [${Array(60).fill('bd').join(',')}]>").struct("<x!8 [x*64,x*64,x*64]>")`, `s("<~!8 [${Array(150).fill('bd(64,64)').join(',')}]>")`, `s("<~!8 [${Array(150).fill('bd').join(',')}]>").euclid(64,64)`,
+  ]) expect(() => compileMusic(code), code.slice(0, 60)).toThrow();
+  for (const code of ['note("<[a3,c4,e4] [f3,a3,c4]>").struct("x(3,8)").add("<0,12>").gain("[.5 .3]*4")', 's("[bd(3,8),hh(5,16,2)]").gain(.4)', 's("bd").euclid(3,8).off(1/8, x => x.gain(.2))']) compileMusic(code);
+});

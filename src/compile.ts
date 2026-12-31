@@ -75,6 +75,12 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
     if (!Number.isFinite(by)) throw new Error('倍率が正しくありません');
     return Math.max(1, by);
   };
+  /** 細かさは変えずに、音の総数だけを増やすもの */
+  const grow = (n: number) => {
+    if (recount) return;
+    total *= Math.max(1, n);
+    if (!(total <= MAX_TOTAL)) throw new Error('音が多すぎます');
+  };
   const speed = (n: number, inverse = false) => multiply(factor(n, inverse));
   /** 並んでいるだけで掛け合わさらない部分。いちばん細かいものと、合計で確かめる */
   const beside = <T>(jobs: (() => T)[]): T[] => {
@@ -92,7 +98,7 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
     return out;
   };
   let copies = 1;
-  const copy = (n: number) => { if (recount) return; if ((copies *= n) > 256) throw new Error('重ねすぎです'); };
+  const copy = (n: number) => { if (recount) return; if ((copies *= n) > 256) throw new Error('重ねすぎです'); grow(n); };
   const pattern = (text: string, offset: number) => {
     if (/\d\.?[eE][-+]?\d/.test(text)) throw new Error('指数表記は使えません');
     // 倍率ごとに、どこからどこまでに掛かるかを求め、入れ子になったものだけを掛け合わせる
@@ -107,6 +113,8 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
     for (const m of text.matchAll(/(-?\d+)\s*\.\.\s*(-?\d+)/g)) spans.push({ from: 0, to: text.length, by: Math.abs(Number(m[2]) - Number(m[1])) + 1 });
     if (/\.\.\s*[^\s\d-]/.test(text)) throw new Error('.. は数字どうしで使ってください');
     for (const m of text.matchAll(/[*!%]\s*(-?\d*\.?\d+)/g)) mark(m, factor(Number(m[1])));
+    // bd(3,8) は最大で8回鳴る
+    for (const m of text.matchAll(/\(([^)]*)\)/g)) mark(m, factor(Math.max(1, ...(m[1]!.match(NUMBER) ?? []).map(Number))));
     let peak = 1, sum = 0;
     for (const { index } of text.matchAll(/[\w~.#-]+/g)) {
       const n = spans.reduce((n, x) => (x.from <= index && index < x.to ? n * x.by : n), 1);
@@ -136,6 +144,14 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
       else if (MULTIPLIERS.has(name)) speed(Math.max(...numbers.map(Math.abs)));
       else if (!numbers.every((n: number) => Math.abs(n) <= 128)) throw new Error(`.${name} は128まで`);
     });
+  };
+
+  /** 同時に鳴りうる声の数。多めに見積もる */
+  const voices = (node: any): number => {
+    if (node.type === 'ArrowFunctionExpression') return 1; // 中身は呼ばれたときに数える
+    const text = src.slice(node.start, node.end), commas = (t: string) => t.split(',').length;
+    if (/\bstack\b/.test(text)) return commas(text);
+    return (text.match(/"[^"]*"|`[^`]*`/g) ?? []).reduce((n, t) => n * commas(t.replace(/\([^)]*\)/g, '')), 1);
   };
 
   const run = (node: any, env: Map<string, any>): any => {
@@ -194,6 +210,12 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
         const split = jobs.length > node.arguments.length || (callee.type === 'Identifier' && BESIDE.has(callee.name));
         const args = split ? beside<any>(jobs) : jobs.map((job: () => any) => job());
         const inner = jobs.length > node.arguments.length ? args.pop() : undefined;
+        if (jobs.length > node.arguments.length) {
+          // 値に和音を渡すと、元の音がその声の数だけ増える。struct は、元の声の数だけ並びが増える
+          for (const a of node.arguments) grow(voices(a));
+          if (callee.property.name === 'struct') grow(voices(callee.object));
+        }
+        if (callee.type === 'MemberExpression' && /^euclid/.test(callee.property.name)) grow(Math.max(1, ...(node.arguments.map((a: any) => src.slice(a.start, a.end)).join(' ').match(NUMBER) ?? []).map(Number)));
         if (callee.type === 'Identifier' && ROOTS.has(callee.name)) {
           const fn = lib[callee.name];
           if (typeof fn !== 'function') throw new Error(`関数ではありません: ${callee.name}`);

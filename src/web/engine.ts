@@ -23,6 +23,7 @@ export class Engine {
   private moves: Move[] = [];
   private ending?: Ending;
   private mute: Record<DeckId, Partial<Record<Part, boolean>>> = { A: {}, B: {} };
+  private counts: { bar: number; n: number }[] = [];
   hits: Hit[] = [];
   playing = false;
   bpm = 0;
@@ -97,6 +98,10 @@ export class Engine {
     const index = hap.value.orbit - 1, deck = DECKS[Math.floor(index / PARTS.length)]!, part = PARTS[index % PARTS.length]!;
     const at = hap.whole.begin.valueOf();
     if (this.mute[deck][part] || !plays(this.ending, part, at) || !deckOn(deck, this.live, this.swap, at)) return;
+    // 1小節に鳴らす数の上限。Strudel は小節を細かく区切って聞いてくるので、鳴らすところで数える
+    const count = this.counts[index] ??= { bar: -1, n: 0 }, bar = Math.floor(at);
+    if (count.bar !== bar) Object.assign(count, { bar, n: 0 });
+    if (++count.n > MAX_HAPS_PER_BAR) return;
     const eq = eqAt(this.eq[deck], deck, this.swap, at);
     if (eq.vol < 0.02) return;
     const { filter, crush, space } = this.macrosAt(at); // 鳴る瞬間の値を使う
