@@ -1,12 +1,14 @@
-import { PARTS, type FromStage, type Part, type State, type ToStage } from '../types';
+import { isPart, PARTS, SCREENS, type FromStage, type Part, type State, type ToStage } from '../types';
+import { type DeckId } from '../decks';
 import { light } from '../ending';
 import { Engine } from './engine';
+import { Overlay } from './overlay';
 import { Visuals } from './visuals';
 
 const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q)!;
 const engine = new Engine();
 const visuals = new Visuals($<HTMLCanvasElement>('#view'));
-const panes = Object.fromEntries(PARTS.map((p) => [p, $(`[data-part=${p}]`)])) as Record<Part, HTMLElement>;
+const overlay = new Overlay();
 let state: State | undefined;
 let ws: WebSocket | undefined;
 let replaced = false;
@@ -21,27 +23,22 @@ function receive(m: ToStage) {
   switch (m.type) {
     case 'state': {
       const wasPlaying = engine.playing;
-      if (!wasPlaying) visuals.reset(m.state.visual.code);
+      if (!wasPlaying) for (const x of SCREENS) visuals.reset(x, m.state[x].code);
       state = m.state;
       engine.apply(state);
       visuals.setImages(state.images, state.layer);
       if (wasPlaying !== engine.playing) reported = -1;
-      $('#now').textContent = state.now?.caption ?? '';
-      $('#caption').classList.toggle('auto', state.auto || state.autoFx);
-      for (const dot of document.querySelectorAll<HTMLElement>('#crew i')) dot.classList.toggle('busy', Boolean(state.crew[dot.dataset.role!]?.busy));
-      $('#code').hidden = !state.showCode || state.blackout;
-      $('#caption').hidden = !state.showCode || state.blackout;
-      for (const p of PARTS) panes[p].classList.toggle('muted', state.parts[p].mute);
+      $('#now').textContent = state.showCode && !state.blackout ? state.now?.caption ?? '' : ''; // 見た目の文字は映像の中にある。これは読み上げ用
       break;
     }
     case 'schedule': {
-      const { id, slot, bar, code } = m.change;
-      if (slot === 'visual') visuals.schedule(id, bar, code); else engine.schedule(slot, id, bar, code);
+      const { id, slot, bar, code, deck } = m.change;
+      if (isPart(slot)) engine.schedule(deck!, slot, id, bar, code); else visuals.schedule(slot, id, bar, code);
       break;
     }
     case 'cancel': engine.cancel(m.id); visuals.cancel(m.id); break;
     case 'check':
-      try { visuals.check(m.code); send({ type: 'checked', id: m.id }); }
+      try { visuals.check(m.slot, m.code); send({ type: 'checked', id: m.id }); }
       catch (e) { send({ type: 'checked', id: m.id, error: e instanceof Error ? e.message : String(e) }); }
       break;
     case 'replaced':
@@ -54,6 +51,9 @@ function receive(m: ToStage) {
   }
 }
 
+const byPart = <T>(f: (p: Part) => T) => Object.fromEntries(PARTS.map((p) => [p, f(p)])) as Record<Part, T>;
+const deckNow = (d: DeckId, bar: number) => ({ genre: state!.decks[d].genre, eq: state!.decks[d].eq, codes: byPart((p) => engine.codeAt(d, p, bar)), mute: byPart((p) => state!.decks[d].parts[p].mute) });
+
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws/stage`);
   ws.onmessage = (e) => { try { receive(JSON.parse(e.data)); } catch (err) { console.error(err); problem(err); } };
@@ -62,36 +62,12 @@ function connect() {
     reported = -1;
     send({ type: 'hello', resume: engine.playing && state ? {
       bpm: state.bpm, quantum: state.quantum, showCode: state.showCode, intake: state.intake, macros: state.macros, moves: state.moves, ending: state.ending, layer: state.layer, now: state.now, bar,
-      codes: { drums: engine.codeAt('drums', bar), bass: engine.codeAt('bass', bar), synth: engine.codeAt('synth', bar), visual: visuals.codeAt(bar) },
-      mute: { drums: state.parts.drums.mute, bass: state.parts.bass.mute, synth: state.parts.synth.mute, visual: state.visual.mute },
+      live: state.live, swap: state.swap, decks: { A: deckNow('A', bar), B: deckNow('B', bar) },
+      screens: { visual: { code: visuals.codeAt('visual', bar), mute: state.visual.mute }, points: { code: visuals.codeAt('points', bar), mute: state.points.mute } },
     } : undefined });
   };
   // サーバーが落ちても今の音と映像は続ける。戻ってきたらつなぎ直す
   ws.onclose = () => { if (!replaced) setTimeout(connect, 1000); };
-}
-
-function show(el: HTMLElement, code: string) {
-  if (el.textContent === code) return;
-  el.textContent = code;
-  el.classList.remove('fresh');
-  void el.offsetWidth;
-  el.classList.add('fresh');
-}
-
-function highlight() {
-  if (!('highlights' in CSS)) return;
-  const now = engine.time(), ranges: Range[] = [];
-  for (const h of engine.hits) {
-    if (h.at > now || h.end < now) continue;
-    const text = panes[h.part].firstChild;
-    for (const { start, end } of h.locations) {
-      if (!text || end > (text.textContent?.length ?? 0)) continue;
-      const r = new Range();
-      r.setStart(text, start); r.setEnd(text, end);
-      ranges.push(r);
-    }
-  }
-  CSS.highlights.set('hit', new Highlight(...ranges));
 }
 
 function frame() {
@@ -100,19 +76,13 @@ function frame() {
   const bar = engine.cycle();
   const glow = light(state.ending, bar);
   const env = (sounds: string[], k: number) => engine.envelope((h) => sounds.includes(h.sound), k);
+  const view = $('#view'), floor = Math.floor(bar);
+  if (overlay.render(view.clientWidth, view.clientHeight, { state, bar, time: engine.time(), hits: engine.hits, music: (d, p) => engine.codeAt(d, p, floor), screen: (x) => visuals.codeAt(x, bar) })) visuals.setText(overlay.canvas);
   visuals.draw({
     time: performance.now() / 1000, bar, beat: (bar * 4) % 1,
     kick: env(['bd'], 7), snare: env(['sd', 'cp', 'rim'], 9), hat: env(['hh', 'oh'], 18),
-    bass: engine.envelope((h) => h.part === 'bass', 8), synth: engine.envelope((h) => h.part === 'synth', 6),
-  }, engine.macrosAt(bar), state.blackout || state.visual.mute, glow);
-  $('#code').style.opacity = $('#caption').style.opacity = String(glow);
-  for (const p of PARTS) show(panes[p], engine.codeAt(p, Math.floor(bar)));
-  show($('#glsl'), visuals.codeAt(bar));
-  const next = state.next.find((c) => c.caption && c.bar !== undefined);
-  const label = next ? `${next.caption}　${Math.max(1, Math.ceil(next.bar! - bar))}` : '';
-  if ($('#next').textContent !== label) $('#next').textContent = label;
-  $('#caption').style.setProperty('--beat', String(1 - ((bar * 4) % 1)));
-  highlight();
+    bass: engine.envelope((h) => h.part === 'bass', 8), synth: engine.envelope((h) => h.part === 'synth', 6), voice: engine.envelope((h) => h.part === 'voice', 2),
+  }, engine.macrosAt(bar), { visual: !state.blackout && !state.visual.mute, points: !state.blackout && !state.points.mute, light: state.blackout ? 0 : glow });
 }
 
 // 描画が止まる背面タブでも小節の報告は続ける
@@ -136,4 +106,4 @@ $('#gate').addEventListener('click', async () => {
   }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'f') void document.documentElement.requestFullscreen(); });
-Object.assign(window, { livedeck: { engine, visuals } }); // 動作確認用
+Object.assign(window, { livedeck: { engine, visuals, overlay } }); // 動作確認用

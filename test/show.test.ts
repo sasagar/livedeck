@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Media, sniff } from '../src/media';
 import { endingMacros, light, plays } from '../src/ending';
 import { parsePlan } from '../src/crew';
+import { cleanCells, deckOn, eqAt, flatEq, offAt, styled, type Swap } from '../src/decks';
 import { Show } from '../src/show';
 import { AUTO, type ToStage } from '../src/types';
 
@@ -70,12 +71,16 @@ test('指揮者の返事から知らない担当を捨てる', () => {
 });
 test('再起動したサーバーは演奏を引き継ぎ、指示を受けた後は上書きされない', async () => {
   const { bpm, quantum, showCode, macros } = show.state;
-  const resume = { bpm, quantum, showCode, macros, moves: [], layer: { mode: 'tile' as const, every: 2 }, intake: 'approve' as const, bar: 9, codes: { drums: 's("bd*4")', bass: 'note("e1")', synth: 'silence', visual: show.state.visual.code }, mute: { drums: true, bass: false, synth: false, visual: false } };
+  const mute = { drums: true, bass: false, synth: false, voice: false }, codes = { drums: 's("bd*4")', bass: 'note("e1")', synth: 'silence', voice: 'silence' }, eq = flatEq();
+  const deck = { genre: 'goa', eq, codes, mute };
+  const resume = { bpm, quantum, showCode, macros, moves: [], layer: { mode: 'tile' as const, every: 2 }, intake: 'approve' as const, bar: 9, live: 'B' as const, decks: { A: { ...deck, genre: 'techno' }, B: deck },
+    screens: { visual: { code: show.state.visual.code, mute: false }, points: { code: show.state.points.code, mute: true } } };
   show.fromStage({ type: 'hello', resume });
   expect(show.state.parts.bass.code).not.toBe('note("e1")');
   const next = new Show(() => {}, () => {}, () => 0);
   next.fromStage({ type: 'hello', resume });
-  expect(next.state).toMatchObject({ playing: true, stage: true, intake: 'approve', parts: { bass: { code: 'note("e1")' }, drums: { mute: true } } });
+  expect(next.state).toMatchObject({ playing: true, stage: true, intake: 'approve', live: 'B', focus: 'B', points: { mute: true }, parts: { bass: { code: 'note("e1")' }, drums: { mute: true } } });
+  expect(next.state.parts).toBe(next.state.decks.B.parts);
 });
 test('FX の動きは区切りちょうどで頂点になり、終わると手の値に戻る', async () => {
   show.fromStage({ type: 'bar', bar: 1 });
@@ -187,7 +192,7 @@ test('全員が遅れた指示は次の区切りまで「つぎ」に残る', ()
 });
 test('人の指示は、準備中の自動の変更を取り下げて優先される', async () => {
   const cue = await auto();
-  show.director = { direct: async () => ({ ok: true, message: '' }), tick() {}, advance() {} };
+  show.director = { direct: async () => ({ ok: true, message: '' }), next: async () => ({ ok: true, message: '' }), tick() {}, advance() {} };
   await show.dispatch({ type: 'direct', text: '静かに' }, 'MCP');
   expect(show.state.next).toEqual([]);
   expect(show.state.queue).toEqual([]);
@@ -225,4 +230,88 @@ test('引き継ぎを確かめる前に承認制へ戻り、外からの指示�
   const open = new Show(() => {}, () => {}, () => 0);
   open.holdIntake({ intake: 'open' });
   expect(open.state.intake).toBe('open');
+});
+
+// ---- デッキ ----
+const swapOf = (cells: string): Swap => ({ id: 'x', start: 8, from: 'A', to: 'B', cells: cleanCells(cells, 'B'), eq: [], by: 't' });
+test('切り返しはマスごとに鳴るデッキを決め、伸びた音を次のマスで切る', () => {
+  const w = swapOf(styled('chop', 'A', 'B').cells);
+  expect(w.cells.length).toBe(64);
+  expect([7.9, 8, 8.99, 9, 10, 11, 12, 12.5, 14, 14.125, 16].map((b) => (deckOn('A', 'A', w, b) ? 'A' : '') + (deckOn('B', 'A', w, b) ? 'B' : '')).join('')).toBe('AAABABABABB');
+  expect(offAt('A', w, 8.5, 10)).toBe(9);
+  expect(offAt('A', w, 7, 7.5)).toBe(7.5);
+  expect(offAt('A', w, 14, 14.5)).toBe(14.125);
+  expect(offAt('B', w, 15.5, 18)).toBe(18);
+});
+test('切り返しの並びは64マスに直し、直せないものは拒否する', () => {
+  expect(cleanCells(['AAAAAAAA', 'BBBBBBBB', 'AAAA', 'AB', 'A', 'B', '++++++++', 'BBBBBBBB'], 'B')).toBe('A'.repeat(8) + 'B'.repeat(8) + 'A'.repeat(8) + 'AAAABBBB' + 'A'.repeat(8) + 'B'.repeat(8) + '+'.repeat(8) + 'B'.repeat(8));
+  expect(cleanCells('AB', 'B')).toBe('A'.repeat(32) + 'B'.repeat(32));
+  for (const bad of ['', 'A'.repeat(64), 'ABC', 'AAB', 'B'.repeat(65), undefined]) expect(() => cleanCells(bad, 'B'), String(bad)).toThrow();
+});
+test('なめらかなつなぎでは、低音が同時に鳴らない', () => {
+  const w = { ...swapOf('B'), ...styled('blend', 'A', 'B') };
+  for (const b of [8, 10, 11.9, 12, 14]) expect(eqAt(flatEq(), 'A', w, b).low * eqAt(flatEq(), 'B', w, b).low, String(b)).toBeLessThan(0.01);
+  expect(eqAt(flatEq(), 'B', w, 16)).toEqual(flatEq());
+});
+test('つなぎ始めると指示の宛先が次の曲に移り、8小節で放送も移る', async () => {
+  const to = show.state.decks.B.parts.bass.code;
+  expect((await show.dispatch({ type: 'swap' }, '操作', true)).bar).toBe(4);
+  expect((await show.dispatch(code('note("c2")'), 't')).bar).toBe(4); // つなぎ始めに届くコードは次の曲へ
+  expect(show.state).toMatchObject({ live: 'A', focus: 'A' });
+  show.fromStage({ type: 'bar', bar: 4 });
+  expect(show.state).toMatchObject({ live: 'A', focus: 'B' });
+  expect(show.state.parts.bass.code).toBe('note("c2")');
+  expect(show.state.decks.A.parts.bass.code).not.toBe('note("c2")');
+  expect(to).not.toBe('note("c2")');
+  expect((await show.dispatch({ type: 'swap' }, '操作', true)).ok).toBe(false);
+  show.fromStage({ type: 'bar', bar: 12 });
+  expect(show.state).toMatchObject({ live: 'B', focus: 'B', swap: undefined });
+});
+test('裏のデッキはすぐ書き換わり、鳴っているデッキには触らない', async () => {
+  const before = show.state.parts.bass.code;
+  expect((await show.dispatch({ type: 'code', slot: 'bass', code: 'note("d2")', deck: 'B' }, 't')).bar).toBe(1);
+  show.fromStage({ type: 'bar', bar: 1 });
+  expect(show.state.decks.B.parts.bass.code).toBe('note("d2")');
+  expect(show.state.parts.bass.code).toBe(before);
+});
+test('自動のつなぎは人の指示で取り下げられ、止めると放送中のデッキにそろう', async () => {
+  const cue = show.openCue('次へ', AUTO);
+  show.planCue(cue.id, '次へ', ['bass']);
+  show.startSwap(styled('chop', 'A', 'B'), AUTO, cue.id);
+  show.director = { direct: async () => ({ ok: true, message: '' }), next: async () => ({ ok: true, message: '' }), tick() {}, advance() {} };
+  await show.dispatch({ type: 'direct', text: '静かに' }, 'MCP');
+  expect(show.state.swap).toBeUndefined();
+  await show.dispatch({ type: 'swap', style: 'drop' }, '操作', true);
+  show.fromStage({ type: 'bar', bar: 6 });
+  await show.dispatch({ type: 'settings', settings: { playing: false } }, '操作', true);
+  expect(show.state).toMatchObject({ live: 'B', focus: 'B', swap: undefined });
+});
+test('締めに入ったら、始まっていないつなぎはやめ、新しいつなぎも受けない', async () => {
+  await show.dispatch({ type: 'swap' }, '操作', true);
+  expect((await show.dispatch({ type: 'finish', bars: 8 }, 't')).ok).toBe(true);
+  expect(show.state.swap).toBeUndefined();
+  expect((await show.dispatch({ type: 'swap' }, '操作', true)).ok).toBe(false);
+});
+test('リフの型を置いたデッキは、AI の返事が無くてもつなげる', async () => {
+  expect(await show.loadDeck('jungle')).toBe('B');
+  expect((await show.dispatch({ type: 'swap' }, '操作', true)).ok).toBe(false); // 書いている途中
+  show.deckReady('B');
+  show.fromStage({ type: 'bar', bar: 1 });
+  expect(show.state.decks.B).toMatchObject({ genre: 'jungle', parts: { bass: { by: 'リフ集' } } });
+  expect((await show.dispatch({ type: 'swap' }, '操作', true)).ok).toBe(true);
+});
+test('声の担当は、ほかの担当の音を書けない', async () => {
+  const say = (code: string) => show.dispatch({ type: 'code', slot: 'voice', code }, 't');
+  expect((await say('stack(s("bd*4"), say("go"))')).ok).toBe(false);
+  expect((await say('say("go").struct("x ~").gain(.5)')).ok).toBe(true);
+  expect((await say('silence')).ok).toBe(true);
+});
+test('指揮者は、映像の効果と次の曲を頼める', () => {
+  const p = parsePlan('{"caption":"次","orders":{"vfx":"tile it","points":"a torus"},"next":{"genre":"goa","wish":"brighter"}}')!;
+  expect(p).toMatchObject({ vfx: 'tile it', orders: { points: 'a torus' }, next: { genre: 'goa', wish: 'brighter' } });
+  expect(parsePlan('{"orders":{},"next":{"genre":"polka"}}')!.next).toEqual({ genre: undefined, wish: '' });
+});
+test('拍ごとに刻む細かい動きも受け付ける', async () => {
+  const points = Array.from({ length: 33 }, (_, i): [number, number] => [i * 0.125, i % 2]);
+  expect((await show.dispatch({ type: 'automate', moves: [{ param: 'glitch', points }] }, 't')).ok).toBe(true);
 });

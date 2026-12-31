@@ -1,11 +1,14 @@
 import { expect, test } from 'bun:test';
-import { checkVisual, compileMusic, guardLoops } from '../src/compile';
+import { checkPoints, checkVisual, compileMusic, guardLoops, readPoints } from '../src/compile';
+import { RIFFS } from '../src/riffs';
 import { Probe } from '../src/probe';
-import { DEFAULT_PARTS, DEFAULT_VISUAL } from '../src/defaults';
+import { DEFAULT_PARTS, DEFAULT_POINTS, DEFAULT_VISUAL } from '../src/defaults';
 
 test('手本のコードはすべて通る', () => {
-  for (const code of Object.values(DEFAULT_PARTS)) expect(compileMusic(code).queryArc(0, 1).length).toBeGreaterThan(3);
+  for (const [p, code] of Object.entries(DEFAULT_PARTS)) if (p !== 'voice') expect(compileMusic(code).queryArc(0, 1).length).toBeGreaterThan(3);
   checkVisual(DEFAULT_VISUAL);
+  expect(readPoints(checkPoints(DEFAULT_POINTS))).toMatchObject({ mode: 'points', count: 24000 });
+  for (const [genre, riff] of Object.entries(RIFFS)) for (const p of ['drums', 'bass', 'synth'] as const) expect(compileMusic(riff[p]).queryArc(0, 2).length, `${genre} ${p}`).toBeGreaterThan(1);
 });
 test('AI がよく書く形を解釈できる', () => {
   for (const code of [
@@ -110,4 +113,31 @@ test('大きな値を丸ごとコピーさせる GLSL を拒否する', () => {
     scene('mat4 a[4][4][4];'), scene('float a[]=float[](1.,2.);'), 'struct A{ mat4 a,b; }; struct B{ A a,b,c; }; ' + scene(''), `struct A{ ${'mat4 m;'.repeat(40)} }; ` + scene(''),
   ]) expect(() => checkVisual(code), code.slice(0, 80)).toThrow();
   checkVisual(scene('mat2 m=rot(1.); c.x+=(m*uv).y;'));
+});
+
+test('頂点シェーダーも同じ決まりで調べる', () => {
+  const body = 'vec4 place(float id){ return vec4(id/COUNT,0.,0.,1.); } vec3 tint(float id){ return vec3(.1); }';
+  expect(checkPoints(`// mode=lines count=500 メモ\n${body}`)).toBe(`// mode=lines count=500\n${body}`);
+  for (const code of [body, `// mode=mesh count=9\n${body}`, `// mode=points count=9999999\n${body}`, '// mode=points count=9\nvec4 place(float id){ return vec4(0.); }', `// mode=points count=9\n#define A\n${body}`,
+    `// mode=points count=9\n${body.replace('return vec4', 'while(true){} return vec4')}`, `// mode=points count=9\n${body.replace('return vec4', 'float v=0.; for(int i=0;i<200;i++){ v+=fbm(vec2(id)); } return vec4')}`])
+    expect(() => checkPoints(code), code.slice(0, 60)).toThrow();
+});
+test('声は決まった形の言葉だけを受け付ける', () => {
+  expect(compileMusic('say("feel the machine").struct("x ~ ~ ~").gain(.5)').queryArc(0, 1)[0].value).toMatchObject({ s: 'say', phrase: 'feel the machine' });
+  const phrases = new Set<string>();
+  compileMusic("stack(say('夜を裂け').struct(\"x ~\"), say('go'))", phrases);
+  expect([...phrases]).toEqual(['夜を裂け', 'go']);
+  for (const code of ['say("[[slnc 99999]]")', 'say("a\\nb")', 'say(1)', 'say("a","b")', 's("say")', `say("${'a'.repeat(41)}")`, `stack(${'abcdefg'.split('').map((c) => `say("${c}")`)})`]) expect(() => compileMusic(code), code).toThrow();
+});
+test('x => ... を使ったコードは、長く演奏しても無音にならない', () => {
+  const pat = compileMusic('s("bd*4").sometimesBy(.5, x => x.ply(2)).every(2, x => x.fast(2))');
+  for (let bar = 0; bar < 500; bar++) expect(pat.queryArc(bar, bar + 1).length, String(bar)).toBeGreaterThan(3);
+  expect(() => compileMusic('s("bd*4").sometimesBy(.9, x => x.ply(99))')).toThrow();
+  expect(() => compileMusic('s("bd*4").sometimesBy(.9, x => x.nope())')).toThrow();
+});
+test('並べた音の細かさは掛け合わせず、それでも上限は守る', () => {
+  compileMusic('stack(s("bd*4"), s("[~ oh]*4"), s("hh*16").gain("[.1 .2]*8"), s("rim*8"), s("cp*2").ply(2))');
+  compileMusic('stack(s("<[bd*2 ~ bd ~]!3 [bd*4 ~ bd*2 bd*3]>").gain("[1 .8]*4"), s("hh*16").gain("[.1 .3 .2 .4]*4").pan("[0 1]*8"))');
+  compileMusic('note("<[a1 a1*2 c2 a1]*4 [a1!3 g1]*4>").s("sawtooth").lpf("<400 800>*2").gain("[.6 .4]*8")');
+  for (const code of ['stack(s("bd*4"), s("hh*4")).fast(64).ply(16)', 'stack(s("bd*64").ply(64), s("hh"))', 's("[[[bd*16]*16 hh]*16 sd]")', 's("bd*16*16*16")', 's("<bd*16 hh>*16 * 16")', 's("[bd(3,8)*64]*64")', 's("{bd*16 hh}%64").fast(4)', 's("bd").struct("x*64").ply(64)', 's("[bd ]*64").struct("[x*64]*64")', `stack(${'s("hh*128"),'.repeat(40)} s("bd"))`]) expect(() => compileMusic(code), code).toThrow();
 });

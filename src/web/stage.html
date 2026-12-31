@@ -5,13 +5,7 @@
 <title>livedeck ステージ</title>
 <link rel="stylesheet" href="./stage.css">
 <canvas id="view"></canvas>
-<div id="caption"><span id="crew" aria-hidden="true"><i data-role="conductor"></i><i data-role="drums"></i><i data-role="bass"></i><i data-role="synth"></i><i data-role="visual"></i></span><p id="now" aria-live="polite"></p><p id="next"></p></div>
-<div id="code">
-  <section id="music">
-    <pre data-part="drums"></pre><pre data-part="bass"></pre><pre data-part="synth"></pre>
-  </section>
-  <pre id="glsl"></pre>
-</div>
+<p id="now" aria-live="polite"></p>
 <button id="gate"><strong>クリックで開演準備</strong><span>この画面から音と映像が出ます。客席のディスプレイに移してから押してください。</span></button>
 <script type="module" src="./stage.ts"></script>
 </html>

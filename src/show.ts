@@ -1,13 +1,15 @@
 // 進行の中枢。操作画面・HTTP・MCP・AI のどこから来た指示も dispatch() だけを通る。
 import { cleanMove, GESTURES, isOver, lengthOf, PARAMS, type MoveSpec, type Param } from './automation';
-import { checkVisual, compileMusic } from './compile';
+import { checkPoints, checkVisual, compileMusic } from './compile';
+import { cleanCells, cleanEqMove, DECKS, EQ, flatEq, other, styled, STYLES, swapEnd, type DeckId, type EqMove, type Swap } from './decks';
 import { ENDING_BARS, finalBar, TAIL } from './ending';
-import { DEFAULT_PARTS, DEFAULT_VISUAL } from './defaults';
+import { DEFAULT_PARTS, DEFAULT_POINTS, DEFAULT_VISUAL } from './defaults';
+import { GENRES, RIFFS } from './riffs';
 import type { Media } from './media';
-import { AUTO, OPERATOR, LAYER_EVERY, LAYER_MODES, PARTS, type Change, type Command, type Cue, type FromStage, type InboxItem, type LogLine, type Macros, type Resume, type Settings, type Slot, type State, type ToStage } from './types';
+import { AUTO, OPERATOR, LAYER_EVERY, LAYER_MODES, PARTS, SCREENS, SLOTS, isPart, type Change, type Command, type Cue, type Deck, type FromStage, type InboxItem, type LogLine, type Macros, type Part, type Resume, type Settings, type Slot, type State, type ToStage } from './types';
 
 export interface Result { ok: boolean; message: string; id?: string; bar?: number }
-export interface Director { direct(text: string, by: string, target?: Slot): Promise<Result>; tick(bar: number): void; advance(): void }
+export interface Director { direct(text: string, by: string, target?: Slot): Promise<Result>; next(genre: string | undefined, text: string, by: string, go: boolean): Promise<Result>; tick(bar: number): void; advance(): void }
 
 const clamp = (v: unknown, min: number, max: number) => {
   const n = Number(v);
@@ -15,20 +17,24 @@ const clamp = (v: unknown, min: number, max: number) => {
   return Math.min(max, Math.max(min, n));
 };
 
-export class Show {
-  state: State = {
+const deckOf = (genre: string, code: (p: Part) => string, by: string): Deck => ({
+  genre, status: 'ready', eq: flatEq(), parts: Object.fromEntries(PARTS.map((p) => [p, { code: code(p), by, mute: false }])) as Deck['parts'],
+});
+const newState = (): State => {
+  const decks = { A: deckOf('techno', (p) => DEFAULT_PARTS[p], '手本'), B: deckOf('acid', (p) => RIFFS.acid![p] ?? 'silence', 'リフ集') };
+  return {
     bpm: 132, playing: false, quantum: 4, auto: false, autoFx: false, intake: 'open', showCode: true, blackout: false,
     bar: 0, stage: false, next: [],
-    parts: {
-      drums: { code: DEFAULT_PARTS.drums, by: '手本', mute: false },
-      bass: { code: DEFAULT_PARTS.bass, by: '手本', mute: false },
-      synth: { code: DEFAULT_PARTS.synth, by: '手本', mute: false },
-    },
-    visual: { code: DEFAULT_VISUAL, by: '手本', mute: false },
-    macros: { filter: 0, crush: 0, space: 0, kaleido: 0, glitch: 0, image: 0 },
+    decks, live: 'A', focus: 'A', parts: decks.A.parts, genres: GENRES,
+    visual: { code: DEFAULT_VISUAL, by: '手本', mute: false }, points: { code: DEFAULT_POINTS, by: '手本', mute: false },
+    macros: { filter: 0, crush: 0, space: 0, kaleido: 0, glitch: 0, tile: 0, trail: 0, image: 0 },
     images: [], layer: { mode: 'center', every: 1 },
     moves: [], queue: [], inbox: [], log: [], crew: {},
   };
+};
+
+export class Show {
+  state: State = newState();
   director?: Director;
   private barAt = 0;
   private checks = new Map<string, (error?: string) => void>();
@@ -97,14 +103,36 @@ export class Show {
       }
       case 'code':
         {
-          const r = await this.propose(c.slot, c.code, by);
-          this.takeOver(c.slot);
+          const r = await this.propose(c.slot, c.code, by, undefined, undefined, c.deck);
+          if (!c.deck || c.deck === s.focus) this.takeOver(c.slot);
           return r;
         }
+      case 'next': {
+        if (c.genre !== undefined && !GENRES.includes(c.genre)) throw new Error(`ジャンルは ${GENRES.join(', ')} のどれかです`);
+        if (!this.director) throw new Error('AI 担当が動いていません');
+        const text = (c.text ?? '').trim().slice(0, 400);
+        this.assertIdle();
+        this.log(by, `次の曲: ${[c.genre, text].filter(Boolean).join(' ') || 'おまかせ'}`, 'say');
+        this.takeOver();
+        return this.director.next(c.genre, text, by, c.go ?? true);
+      }
+      case 'swap': {
+        if (c.style !== undefined && !(c.style in STYLES)) throw new Error(`知らないつなぎ方です: ${c.style}`);
+        const to = other(s.focus), plan = styled(c.style ?? 'chop', s.focus, to);
+        if (c.cells !== undefined) Object.assign(plan, { cells: cleanCells(c.cells, to), eq: [] });
+        this.assertIdle();
+        if (s.swap && s.swap.by !== AUTO) throw new Error('もうつなぐ予定が入っています');
+        this.takeOver();
+        return this.startSwap(plan, by);
+      }
+      case 'eq': {
+        for (const k of EQ) if (c[k] !== undefined) s.decks[c.deck].eq[k] = clamp(c[k], 0, 1);
+        this.sync();
+        return { ok: true, message: '反映しました' };
+      }
       case 'mix': {
         for (const [slot, mute] of Object.entries(c.mute ?? {})) {
-          if (slot === 'visual') s.visual.mute = Boolean(mute);
-          else if (slot in s.parts) s.parts[slot as keyof State['parts']].mute = Boolean(mute);
+          if ((SLOTS as readonly string[]).includes(slot)) this.track(slot as Slot).mute = Boolean(mute);
         }
         for (const [k, v] of Object.entries(c.macros ?? {})) {
           if (!(k in s.macros)) continue;
@@ -158,8 +186,9 @@ export class Show {
         if (!(ENDING_BARS as readonly number[]).includes(bars)) throw new Error(`終わるまでの長さは ${ENDING_BARS.join(', ')} 小節のどれかです`);
         if (!this.running()) throw new Error('再生中ではありません');
         if (s.ending) return { ok: true, message: 'もう終わりに向かっています', bar: finalBar(s.ending) };
-        s.ending = { start: this.boundary(), bars, by };
         this.takeOver();
+        if (s.swap && this.position() < s.swap.start) this.dropSwap();
+        s.ending = { start: this.boundary(), bars, by };
         s.auto = s.autoFx = false;
         s.autoAt = undefined; // 終わりぎわに新しい展開を始めない
         const end = finalBar(s.ending);
@@ -234,6 +263,62 @@ export class Show {
     }
   }
 
+  // ---- デッキ ----
+
+  track(slot: Slot, deck: DeckId = this.state.focus) { return isPart(slot) ? this.state.decks[deck].parts[slot] : this.state[slot]; }
+  private setFocus(deck: DeckId) { this.state.focus = deck; this.state.parts = this.state.decks[deck].parts; }
+  /** 空いているデッキを書き換えたり、つないだりしてよいか */
+  assertIdle() {
+    const s = this.state;
+    if (s.ending) throw new Error('終わりに向かっています');
+    if (s.swap && this.position() >= s.swap.start) throw new Error('つないでいる途中です');
+  }
+  /** 裏のデッキに、そのジャンルのリフの型を置く。AI の返事が使えない担当は、このまま鳴る */
+  async loadDeck(genre: string): Promise<DeckId> {
+    this.assertIdle();
+    if (this.state.swap) this.dropSwap();
+    const id = other(this.state.focus), riff = RIFFS[genre]!;
+    this.dropChanges((q) => q.deck === id);
+    const old = this.state.decks[id];
+    old.genre = genre;
+    old.eq = flatEq();
+    old.status = 'writing';
+    for (const p of PARTS) old.parts[p].mute = false;
+    for (const p of PARTS) await this.propose(p, riff[p] ?? 'silence', 'リフ集', undefined, undefined, id);
+    this.sync();
+    return id;
+  }
+  deckReady(id: DeckId) { this.state.decks[id].status = 'ready'; this.sync(); }
+
+  /** 次の区切りから、裏のデッキへつなぐ */
+  startSwap(plan: { cells: string; eq: EqMove[] }, by: string, cue?: string): Result {
+    const s = this.state, to = other(s.focus);
+    if (!this.running()) throw new Error('再生中ではありません');
+    this.assertIdle();
+    if (s.decks[to].status === 'writing') throw new Error('次の曲を書いているところです');
+    const swap: Swap = { id: this.id(), start: this.boundary(), from: s.focus, to, cells: cleanCells(plan.cells, to), eq: plan.eq.slice(0, 8).map(cleanEqMove), by, cue };
+    s.swap = swap;
+    if (s.auto) s.autoAt = Math.max(s.autoAt ?? 0, swapEnd(swap) + this.autoEvery());
+    const waiting = s.next.find((c) => c.id === cue);
+    if (waiting) waiting.bar = swap.start;
+    this.log(by, `${s.decks[to].genre} へ ${swap.start + 1} 小節目からつなぎます`, 'ok');
+    this.sync();
+    return { ok: true, id: swap.id, bar: swap.start, message: `${swap.start + 1} 小節目からデッキ ${to}（${s.decks[to].genre}）へつなぎます` };
+  }
+  private dropSwap() { this.state.swap = undefined; }
+  /** 小節に合わせて、指示の宛先と客席に出すデッキを進める */
+  private moveDecks(bar: number) {
+    const { swap } = this.state;
+    if (!swap || bar < swap.start) return;
+    this.setFocus(swap.to);
+    if (bar >= swapEnd(swap)) this.settleDecks();
+    this.sync();
+  }
+  private settleDecks() {
+    this.state.live = this.state.focus;
+    this.state.swap = undefined;
+  }
+
   // ---- 指示の進み具合 ----
 
   openCue(text: string, by: string, caption = ''): Cue {
@@ -243,7 +328,7 @@ export class Show {
     return cue;
   }
   /** 指揮者の判断が出た。false なら、その間に取り下げられている */
-  planCue(id: string, caption: string, slots: Slot[], bar: number): boolean {
+  planCue(id: string, caption: string, slots: Slot[], bar?: number): boolean {
     const cue = this.state.next.find((c) => c.id === id);
     if (!cue) return false;
     cue.caption = caption.slice(0, 60);
@@ -253,7 +338,7 @@ export class Show {
     this.sync();
     return true;
   }
-  isDropped(cue: string, slot: Slot) { return this.dropped.has(cue) || this.dropped.has(`${cue}:${slot}`); }
+  isDropped(cue: string, slot?: Slot) { return this.dropped.has(cue) || slot !== undefined && this.dropped.has(`${cue}:${slot}`); }
   mark(id: string | undefined, slot: Slot, status: 'ready' | 'failed') {
     const cue = id === undefined ? undefined : this.state.next.find((c) => c.id === id) ?? (this.state.now?.id === id ? this.state.now : undefined);
     if (cue && slot in cue.slots) cue.slots[slot] = status;
@@ -280,6 +365,7 @@ export class Show {
     this.dropped.add(id);
     this.dropChanges((q) => q.cue === id);
     this.later = this.later.filter((l) => l.cue !== id);
+    if (this.state.swap?.cue === id && this.position() < this.state.swap.start) this.dropSwap();
     this.state.moves = this.state.moves.filter((m) => m.cue !== id || m.start <= this.position()); // 鳴り始めた FX は最後まで
     this.state.next = this.state.next.filter((c) => c.id !== id);
   }
@@ -335,6 +421,7 @@ export class Show {
   private transport(playing: boolean) {
     this.later = [];
     if (this.state.auto) this.state.autoAt = this.autoEvery();
+    this.settleDecks();
     this.state.playing = playing;
     this.state.bar = 0;
     this.state.ending = undefined;
@@ -357,34 +444,42 @@ export class Show {
   private rewind(bar: number) { this.state.moves = this.state.moves.filter((m) => m.loop).map((m) => ({ ...m, start: bar })); }
 
   /** 検証に通ったコードだけを、次の区切りに予約する */
-  async propose(slot: Slot, code: string, by: string, at?: number, cue?: string): Promise<Result> {
-    if (slot === 'visual') {
-      code = checkVisual(code); // 検査したものと動かすものを同じにする
-      if (this.state.stage) await this.checkOnStage(code);
-    } else if ((PARTS as readonly string[]).includes(slot)) await this.probe(code);
-    else throw new Error(`知らない担当です: ${slot}`);
+  async propose(slot: Slot, code: string, by: string, at?: number, cue?: string, deck?: DeckId): Promise<Result> {
+    if (!(SLOTS as readonly string[]).includes(slot)) throw new Error(`知らない担当です: ${slot}`);
+    // ほかの担当の音まで書くと、ドラムやベースが二重に鳴る
+    if (slot === 'voice' && /\b(?:s|sound|note|n|freq)\s*\(/.test(code)) throw new Error('声の担当は say() だけを使えます（s・note・n・freq は使えません）');
+    if (isPart(slot)) await this.probe(code);
+    else {
+      code = slot === 'visual' ? checkVisual(code) : checkPoints(code); // 検査したものと動かすものを同じにする
+      if (this.state.stage) await this.checkOnStage(slot, code);
+    }
 
     if (cue && (this.dropped.has(cue) || this.dropped.has(`${cue}:${slot}`))) return { ok: false, message: '取り下げ済みです' };
     // 止めて数え直した後に、前の演奏の遠い小節番号が届くことがある
     const wanted = at !== undefined && at <= this.position() + 32 ? at : 0;
-    const bar = this.running() ? Math.max(wanted, this.boundary()) : 0;
-    const change: Change = { id: this.id(), slot, code: code.trim(), bar, by, cue };
+    const { swap, focus, live } = this.state;
+    const silent = deck !== undefined && deck !== focus && deck !== live; // 裏のデッキは鳴っていないので、区切りを待たない
+    const bar = !this.running() ? 0 : silent ? Math.ceil(this.position() + 0.3) : Math.max(wanted, this.boundary());
+    if (isPart(slot)) deck ??= swap && bar >= swap.start ? swap.to : focus; else deck = undefined;
+    const same = (q: Change) => q.slot === slot && q.bar === bar && q.deck === deck;
+    const change: Change = { id: this.id(), slot, code: code.trim(), bar, by, cue, deck };
     this.mark(cue, slot, 'ready');
     // 同じ担当・同じ区切りの予約は後勝ち
-    for (const old of this.state.queue.filter((q) => q.slot === slot && q.bar === bar)) this.toStage({ type: 'cancel', id: old.id });
-    this.state.queue = [...this.state.queue.filter((q) => !(q.slot === slot && q.bar === bar)), change];
+    for (const old of this.state.queue.filter(same)) this.toStage({ type: 'cancel', id: old.id });
+    this.state.queue = [...this.state.queue.filter((q) => !same(q)), change];
     if (this.running()) {
       this.toStage({ type: 'schedule', change });
-      this.log(by, `${slot} を ${bar + 1} 小節目に予約`, 'ok');
+      if (!silent) this.log(by, `${slot} を ${bar + 1} 小節目に予約`, 'ok');
+      this.changed();
     } else {
       this.commit(Infinity);
       this.log(by, `${slot} を差し替え`, 'ok');
       this.sync();
     }
-    return { ok: true, id: change.id, bar, message: this.running() ? `${bar + 1} 小節目から反映されます` : '差し替えました' };
+    return { ok: true, id: change.id, bar, message: silent ? `デッキ ${deck} に入れました` : this.running() ? `${bar + 1} 小節目から反映されます` : '差し替えました' };
   }
 
-  private checkOnStage(code: string) {
+  private checkOnStage(slot: 'visual' | 'points', code: string) {
     const id = this.id();
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => { this.checks.delete(id); reject(new Error('ステージが映像を確認できませんでした（時間切れ）')); }, 6000);
@@ -393,7 +488,7 @@ export class Show {
         this.checks.delete(id);
         error ? reject(new Error(error)) : resolve();
       });
-      this.toStage({ type: 'check', id, code });
+      this.toStage({ type: 'check', id, slot, code });
     });
   }
 
@@ -401,10 +496,7 @@ export class Show {
     const due = this.state.queue.filter((q) => q.bar <= bar).sort((a, b) => a.bar - b.bar);
     if (!due.length) return;
     this.state.queue = this.state.queue.filter((q) => q.bar > bar);
-    for (const { slot, code, by } of due) {
-      const track = slot === 'visual' ? this.state.visual : this.state.parts[slot];
-      Object.assign(track, { code, by });
-    }
+    for (const { slot, code, by, deck } of due) Object.assign(this.track(slot, deck), { code, by });
   }
 
   fromStage(m: FromStage) {
@@ -413,6 +505,7 @@ export class Show {
       this.state.bar = m.bar;
       this.barAt = this.now();
       this.commit(m.bar);
+      this.moveDecks(m.bar);
       const due = this.later.filter((l) => l.bar <= m.bar);
       this.later = this.later.filter((l) => l.bar > m.bar);
       for (const l of due) void this.dispatch(l.command, l.by, true);
@@ -441,10 +534,15 @@ export class Show {
 
   private adopt(r: Resume) {
     const s = this.state;
-    for (const slot of [...PARTS, 'visual'] as const) {
-      const track = slot === 'visual' ? s.visual : s.parts[slot];
-      Object.assign(track, { code: r.codes[slot], mute: r.mute[slot], by: '引き継ぎ' });
+    for (const d of DECKS) {
+      const { genre, eq, codes, mute } = r.decks[d];
+      Object.assign(s.decks[d], { genre, eq, status: 'ready' });
+      for (const p of PARTS) Object.assign(s.decks[d].parts[p], { code: codes[p], mute: mute[p], by: '引き継ぎ' });
     }
+    for (const x of SCREENS) Object.assign(s[x], r.screens[x], { by: '引き継ぎ' });
+    s.live = r.live;
+    s.swap = r.swap;
+    this.setFocus(r.swap && r.bar >= r.swap.start ? r.swap.to : r.live);
     Object.assign(s, { bpm: r.bpm, quantum: r.quantum, showCode: r.showCode, intake: r.intake, macros: r.macros, moves: r.moves, ending: r.ending, layer: r.layer, now: r.now, playing: true });
     this.fresh = false;
     this.log('ステージ', '演奏中の内容を引き継ぎました');
@@ -454,7 +552,7 @@ export class Show {
     this.state.stage = connected;
     // 予約はステージ側にしか載っていないので、つなぎ直したら今の状態にまとめる
     this.commit(Infinity);
-    if (connected) { this.state.bar = bar ?? 0; this.barAt = this.now(); if (bar === undefined) { this.state.ending = undefined; this.later = []; this.rewind(0); } }
+    if (connected) { this.state.bar = bar ?? 0; this.barAt = this.now(); if (bar === undefined) { this.state.ending = undefined; this.settleDecks(); this.later = []; this.rewind(0); } }
     this.log('ステージ', connected ? '接続しました' : '切断しました', connected ? 'info' : 'error');
     if (connected) this.sync();
   }
@@ -465,7 +563,10 @@ export class Show {
 export function summarize(c: Command): string {
   switch (c.type) {
     case 'direct': return `${c.target ? `→${c.target} ` : ''}${c.text}`;
-    case 'code': return `${c.slot} のコード: ${c.code}`;
+    case 'next': return `次の曲を${c.go === false ? '仕込む' : 'つなぐ'} ${c.genre ?? ''} ${c.text ?? ''}`;
+    case 'swap': return `デッキを切り替える ${c.cells ?? (c.style ? STYLES[c.style].label : '')}`;
+    case 'eq': return `デッキ ${c.deck} の EQ ${JSON.stringify({ low: c.low, high: c.high, vol: c.vol })}`;
+    case 'code': return `${c.deck ? `デッキ ${c.deck} の ` : ''}${c.slot} のコード: ${c.code}`;
     case 'mix': return `ミキサー ${JSON.stringify({ ...c.mute, ...c.macros })}`;
     case 'automate': return `FX ${c.gesture ? GESTURES[c.gesture].label : JSON.stringify(c.moves)}`;
     case 'release': return `FX を戻す ${c.params?.join('・') ?? '（すべて）'}`;

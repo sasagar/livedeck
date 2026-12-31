@@ -21,7 +21,7 @@
 <main>
   <section id="ask">
     <form id="direct">
-      <select id="target" aria-label="宛先"><option value="">全員（指揮者が判断）<option value="drums">ドラム<option value="bass">ベース<option value="synth">シンセ<option value="visual">映像</select>
+      <select id="target" aria-label="宛先"><option value="">全員（指揮者が判断）<option value="drums">ドラム<option value="bass">ベース<option value="synth">シンセ<option value="voice">声<option value="visual">映像（面）<option value="points">映像（点と線）</select>
       <input id="text" autocomplete="off" maxlength="400" placeholder="例: もっと暗く、ドラムを抜いて溜めを作って">
       <button>指示する</button>
     </form>
@@ -32,10 +32,22 @@
     </div>
     <div id="crew"></div>
   </section>
-  <section id="tracks"></section>
+  <section id="main">
+    <div id="decks">
+      <article data-deck="A"></article>
+      <article id="swap"><h2>つなぎ</h2><div id="cells" aria-hidden="true"></div><p></p>
+        <div class="row"><select id="genre" aria-label="次の曲のジャンル"><option value="">ジャンルはおまかせ</select><button id="nextTrack">次の曲を書いてつなぐ</button><button id="load">書くだけ</button></div>
+        <div class="row"><select id="style" aria-label="つなぎ方"></select><button id="go">裏のデッキへつなぐ</button></div>
+      </article>
+      <article data-deck="B"></article>
+    </div>
+    <div id="edit" role="group" aria-label="編集するデッキ"><button data-edit="focus">鳴っているデッキ</button><button data-edit="idle">裏のデッキ</button></div>
+    <div id="tracks"></div>
+  </section>
   <aside>
     <div class="pads"><div class="pad" data-x="filter" data-y="crush" data-center><span>← こもる　音　軽くなる →<br>↑ 粗く</span><i></i></div>
-    <div class="pad" data-x="kaleido" data-y="glitch"><span>映像　→ 万華鏡<br>↑ 崩す</span><i></i></div></div>
+    <div class="pad" data-x="kaleido" data-y="glitch"><span>映像　→ 万華鏡<br>↑ 崩す</span><i></i></div>
+    <div class="pad" data-x="tile" data-y="trail"><span>映像　→ 敷き詰める<br>↑ 残像</span><i></i></div></div>
     <label class="row">響き <input id="space" type="range" min="0" max="1" step="0.01"></label>
     <label class="row"><input id="hold" type="checkbox"> パッドを離しても戻さない</label>
     <h2>FXの動き</h2><div id="gestures"></div><ul id="moves"></ul>

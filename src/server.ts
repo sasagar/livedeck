@@ -1,14 +1,16 @@
 import type { ServerWebSocket } from 'bun';
 import { z } from 'zod';
-import { GESTURE_NAMES, PARAMS } from './automation';
+import { GESTURE_NAMES, MAX_KNOTS, PARAMS } from './automation';
 import { Crew } from './crew';
 import { join } from 'node:path';
 import { handleMcp } from './mcp';
 import { Media } from './media';
-import { checkVisual } from './compile';
+import { checkPoints, checkVisual, PHRASE } from './compile';
+import { CELLS, DECKS, EQ, STYLE_NAMES, type Style } from './decks';
+import { canSay, say } from './say';
 import { Probe } from './probe';
 import { Show } from './show';
-import { LAYER_MODES, PARTS, type Command, type FromStage, type Resume, type ToStage } from './types';
+import { LAYER_MODES, PARTS, SLOTS, type Command, type FromStage, type Resume, type ToStage } from './types';
 import control from './web/control.html';
 import stage from './web/stage.html';
 
@@ -24,17 +26,21 @@ const show = new Show(
   undefined,
   new Media(process.env.MEDIA_DIR ?? join(import.meta.dir, '../media')),
 );
-const crew = new Crew(show, () => controls.size > 0, { music: process.env.MUSIC_MODEL ?? 'opus', visual: process.env.VISUAL_MODEL ?? 'haiku' });
+const crew = new Crew(show, () => controls.size > 0, { music: process.env.MUSIC_MODEL ?? 'opus', visual: process.env.VISUAL_MODEL ?? 'haiku', assist: process.env.ASSIST_MODEL ?? 'haiku' });
 show.director = crew;
 const probe = new Probe();
 show.probe = probe.check;
 
-const slot = z.enum(['drums', 'bass', 'synth', 'visual']);
+const slot = z.enum(SLOTS);
+const deck = z.enum(DECKS);
 const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('direct'), text: z.string().max(400), target: slot.optional() }),
-  z.object({ type: z.literal('code'), slot, code: z.string().max(5000) }),
+  z.object({ type: z.literal('code'), slot, code: z.string().max(5000), deck: deck.optional() }),
+  z.object({ type: z.literal('next'), genre: z.string().max(40).optional(), text: z.string().max(400).optional(), go: z.boolean().optional() }),
+  z.object({ type: z.literal('swap'), style: z.enum(STYLE_NAMES as [Style, ...Style[]]).optional(), cells: z.union([z.string().max(200), z.array(z.string().max(20)).max(8)]).optional() }),
+  z.object({ type: z.literal('eq'), deck, low: z.number().optional(), high: z.number().optional(), vol: z.number().optional() }),
   z.object({ type: z.literal('mix'), mute: z.partialRecord(slot, z.boolean()).optional(), macros: z.partialRecord(z.enum(PARAMS), z.number()).optional() }),
-  z.object({ type: z.literal('automate'), gesture: z.enum(GESTURE_NAMES as [string, ...string[]]).optional(), moves: z.array(z.object({ param: z.enum(PARAMS), points: z.array(z.tuple([z.number(), z.number()])).min(2).max(16), loop: z.boolean().optional() })).max(5).optional() }),
+  z.object({ type: z.literal('automate'), gesture: z.enum(GESTURE_NAMES as [string, ...string[]]).optional(), moves: z.array(z.object({ param: z.enum(PARAMS), points: z.array(z.tuple([z.number(), z.number()])).min(2).max(MAX_KNOTS), loop: z.boolean().optional() })).max(5).optional() }),
   z.object({ type: z.literal('release'), params: z.array(z.enum(PARAMS)).optional() }),
   z.object({ type: z.literal('layer'), mode: z.enum(LAYER_MODES).optional(), every: z.number().optional(), show: z.array(z.number().int()).max(8).optional(), opacity: z.number().optional() }),
   z.object({ type: z.literal('image'), slot: z.number().int(), name: z.string().max(100).optional(), on: z.boolean().optional(), remove: z.boolean().optional() }),
@@ -47,12 +53,18 @@ const commandSchema = z.discriminatedUnion('type', [
 ]);
 
 const count = z.number().finite().min(0).max(1e7);
-const bySlot = <T extends z.ZodType>(v: T) => z.object({ drums: v, bass: v, synth: v, visual: v });
+const byPart = <T extends z.ZodType>(v: T) => z.object({ drums: v, bass: v, synth: v, voice: v });
+const unit = z.number().min(0).max(1), code = z.string().max(5000);
+const eq = z.object({ low: unit, high: unit, vol: unit });
+const deckSchema = z.object({ genre: z.string().max(40), eq, codes: byPart(code), mute: byPart(z.boolean()) });
+const screen = z.object({ code, mute: z.boolean() });
 const macros = z.object(Object.fromEntries(PARAMS.map((p) => [p, z.number().min(-1).max(1)])) as Record<(typeof PARAMS)[number], z.ZodNumber>);
 const resumeSchema = z.object({
   bpm: z.number().min(60).max(200), quantum: z.number().int().min(1).max(64), showCode: z.boolean(), intake: z.enum(['open', 'approve']), bar: count,
-  codes: bySlot(z.string().max(5000)), mute: bySlot(z.boolean()), macros,
-  moves: z.array(z.object({ param: z.enum(PARAMS), points: z.array(z.tuple([z.number(), z.number()])).min(2).max(16), loop: z.boolean().optional(), id: z.string().max(20), start: count, by: z.string().max(40), cue: z.string().max(20).optional() })).max(16),
+  live: deck, decks: z.object({ A: deckSchema, B: deckSchema }), screens: z.object({ visual: screen, points: screen }), macros,
+  swap: z.object({ id: z.string().max(20), start: count, from: deck, to: deck, cells: z.string().length(CELLS).regex(/^[AB+]+$/), by: z.string().max(40), cue: z.string().max(20).optional(),
+    eq: z.array(z.object({ deck, param: z.enum(EQ), points: z.array(z.tuple([z.number(), unit])).min(2).max(MAX_KNOTS) })).max(8) }).optional(),
+  moves: z.array(z.object({ param: z.enum(PARAMS), points: z.array(z.tuple([z.number(), z.number()])).min(2).max(MAX_KNOTS), loop: z.boolean().optional(), id: z.string().max(20), start: count, by: z.string().max(40), cue: z.string().max(20).optional() })).max(16),
   ending: z.object({ start: count, bars: count, by: z.string().max(40) }).optional(),
   layer: z.object({ mode: z.enum(LAYER_MODES), every: z.number().min(0.25).max(8) }),
   now: z.object({ id: z.string().max(20), by: z.string().max(40), text: z.string().max(200), caption: z.string().max(60), bar: count.optional(), slots: z.partialRecord(slot, z.enum(['writing', 'ready', 'failed'])) }).optional(),
@@ -72,8 +84,9 @@ async function fromStage(ws: Socket, raw: unknown) {
   let resume: Resume | undefined;
   try {
     resume = resumeSchema.parse(m.data.resume) as Resume;
-    resume.codes.visual = checkVisual(resume.codes.visual);
-    for (const part of PARTS) await probe.check(resume.codes[part]);
+    resume.screens.visual.code = checkVisual(resume.screens.visual.code);
+    resume.screens.points.code = checkPoints(resume.screens.points.code);
+    for (const d of DECKS) for (const part of PARTS) await probe.check(resume.decks[d].codes[part]);
   } catch (e) {
     resume = undefined;
     show.log('ステージ', `演奏を引き継げませんでした: ${e instanceof z.ZodError ? z.prettifyError(e).slice(0, 200) : (e as Error).message}`, 'error');
@@ -124,6 +137,14 @@ const server = Bun.serve<{ role: 'stage' | 'control' }>({
       },
     },
     '/media/:id': (req: Bun.BunRequest<'/media/:id'>) => (local(req) ? show.media!.serve(req.params.id) : deny()),
+    '/api/say': async (req: Request) => {
+      const site = req.headers.get('sec-fetch-site');
+      if (!local(req) || (site && site !== 'same-origin')) return deny();
+      const text = new URL(req.url).searchParams.get('text') ?? '';
+      if (!PHRASE.test(text)) return new Response('bad text', { status: 400 });
+      if (!canSay) return new Response('macOS only', { status: 501 });
+      try { return new Response(await say(text), { headers: { 'content-type': 'audio/wav' } }); } catch { return new Response('failed', { status: 500 }); }
+    },
     '/mcp': (req: Request) => (local(req) ? handleMcp(req, show) : deny()),
     '/ws/:role': (req: Bun.BunRequest<'/ws/:role'>, srv: Bun.Server<{ role: 'stage' | 'control' }>) => {
       const role = req.params.role;

@@ -8,6 +8,8 @@ const lib = strudel as unknown as Record<string, any>;
 
 export const SOUNDS = ['bd', 'sd', 'cp', 'hh', 'oh', 'rim', 'perc', 'sine', 'sawtooth', 'square', 'triangle', 'supersaw', 'white', 'pink', 'brown'];
 const ROOTS = new Set('s sound note n freq stack cat slowcat fastcat seq silence sine cosine saw square tri rand perlin irand'.split(' '));
+/** 声で言わせる言葉。Mac の読み上げにそのまま渡るので、命令になる記号は通さない */
+export const PHRASE = /^[\p{L}\p{N}\p{M} ,.!?'ー、。！？]{1,40}$/u;
 const METHODS = new Set((
   's sound note n freq gain velocity pan stack ' +
   'lpf cutoff hpf bpf lpq hpq lpenv lpa lpd lps lpr hpenv ftype vowel ' +
@@ -21,6 +23,7 @@ const METHODS = new Set((
 const MULTIPLIERS = new Set(['fast', 'ply', 'segment', 'slow']);
 /** 引数の数だけ内部で繰り返すもの */
 const COUNTS = new Set(['iter', 'every', 'firstOf', 'lastOf', 'chunk', 'euclid', 'euclidRot', 'swingBy', 'swing', 'irand']);
+const BESIDE = new Set(['stack', 'cat', 'slowcat', 'fastcat', 'seq']);
 /** 元の音に写しを重ねるもの */
 const COPIES = new Set(['off', 'superimpose', 'jux']);
 const NUMBER = /\d*\.?\d+/g;
@@ -28,7 +31,23 @@ const LIMITS: Record<string, number> = { gain: 1, velocity: 1, shape: 0.8, delay
 const MAX_DENSITY = 2048;
 const MAX_HAPS_PER_BAR = 128;
 
-export function compileMusic(code: string): any {
+/** その倍率が掛かる範囲の先頭。はっきり分からない形は、安全のため全体とみなす */
+function startOf(text: string, at: number): number {
+  const end = text.slice(0, at).trimEnd().length - 1;
+  const open = { ']': '[', '>': '<', '}': '{' }[text[end] ?? ''];
+  if (open) {
+    let depth = 0;
+    for (let i = end; i >= 0; i--) {
+      if (']>}'.includes(text[i]!)) depth++;
+      else if ('[<{'.includes(text[i]!) && --depth === 0) return text[i] === open && !/[*!/%@:]\s*$/.test(text.slice(0, i)) ? i : 0;
+    }
+    return 0;
+  }
+  const word = text.slice(0, end + 1).match(/(^|[\s,[<{])([A-Za-z~][\w#]*|-?\d*\.?\d+)$/);
+  return word && !/[*!/%@:.]\s*$/.test(text.slice(0, word.index! + word[1]!.length)) ? word.index! + word[1]!.length : 0;
+}
+
+export function compileMusic(code: string, phrases = new Set<string>()): any {
   const src = code.trim().replace(/;$/, '');
   if (!src) throw new Error('コードが空です');
   if (src.length > 1200) throw new Error('コードが長すぎます（1200文字まで）');
@@ -37,29 +56,48 @@ export function compileMusic(code: string): any {
   if (rest) throw new Error(`式は1つだけ書けます: ${rest.slice(0, 40)}`);
 
   let density = 1;
+  // x => ... は鳴らすたびに呼び直される。重さは1か所につき1回だけ数えないと、演奏中に上限へ達して無音になる
+  const counted = new Set<unknown>();
+  let recount = false, failed: Error | undefined;
   const multiply = (n: number) => {
+    if (recount) return;
     if (n > 1) density *= n;
     if (!(density <= MAX_DENSITY)) throw new Error('音が細かすぎます');
   };
   // 速くする・遅くする倍率。0.001 で割るのも 1000 倍と同じに数える
-  const speed = (n: number, inverse = false) => {
+  const factor = (n: number, inverse = false) => {
     const by = Math.abs(inverse ? 1 / n : n);
     if (!Number.isFinite(by)) throw new Error('倍率が正しくありません');
-    multiply(by);
+    return Math.max(1, by);
+  };
+  const speed = (n: number, inverse = false) => multiply(factor(n, inverse));
+  /** 並んでいるだけで掛け合わさらない部分。いちばん細かいものと、合計で確かめる */
+  const beside = <T>(jobs: (() => T)[]): T[] => {
+    const base = density, peaks: number[] = [];
+    const out = jobs.map((job) => { density = base; const x = job(); peaks.push(density); return x; });
+    density = Math.max(base, ...peaks);
+    if (peaks.reduce((a, b) => a + b, 0) > MAX_DENSITY * 2) throw new Error('音が細かすぎます');
+    return out;
   };
   let copies = 1;
-  const copy = (n: number) => { if ((copies *= n) > 256) throw new Error('重ねすぎです'); };
+  const copy = (n: number) => { if (recount) return; if ((copies *= n) > 256) throw new Error('重ねすぎです'); };
   const pattern = (text: string, offset: number) => {
     if (/\d\.?[eE][-+]?\d/.test(text)) throw new Error('指数表記は使えません');
-    for (const m of text.matchAll(/\/\s*(-?\d*\.?\d+)/g)) speed(Number(m[1]), true);
+    // 倍率ごとに、どこからどこまでに掛かるかを求め、入れ子になったものだけを掛け合わせる
+    const spans: { from: number; to: number; by: number }[] = [];
+    const mark = (m: RegExpMatchArray, by: number) => spans.push({ from: startOf(text, m.index!), to: m.index!, by });
+    for (const m of text.matchAll(/\/\s*(-?\d*\.?\d+)/g)) mark(m, factor(Number(m[1]), true));
     // 倍率が <> や [] や {} のときは入れ子もあるので、以降の数字をすべて候補とみなす
     for (const m of text.matchAll(/([*!/%])\s*[<[{(]/g)) {
       const all = (text.slice(m.index).match(NUMBER) ?? []).map(Number);
-      if (m[1] === '/') speed(Math.min(1, ...all), true); else speed(Math.max(1, ...all));
+      mark(m, m[1] === '/' ? factor(Math.min(1, ...all), true) : factor(Math.max(1, ...all)));
     }
-    for (const m of text.matchAll(/(-?\d+)\s*\.\.\s*(-?\d+)/g)) multiply(Math.abs(Number(m[2]) - Number(m[1])) + 1);
+    for (const m of text.matchAll(/(-?\d+)\s*\.\.\s*(-?\d+)/g)) spans.push({ from: 0, to: text.length, by: Math.abs(Number(m[2]) - Number(m[1])) + 1 });
     if (/\.\.\s*[^\s\d-]/.test(text)) throw new Error('.. は数字どうしで使ってください');
-    for (const m of text.matchAll(/[*!]\s*(-?\d*\.?\d+)/g)) speed(Number(m[1]));
+    for (const m of text.matchAll(/[*!%]\s*(-?\d*\.?\d+)/g)) mark(m, factor(Number(m[1])));
+    let peak = 1;
+    for (const { from } of spans) peak = Math.max(peak, spans.reduce((n, x) => (x.from <= from && from < x.to ? n * x.by : n), 1));
+    multiply(peak);
     for (const m of text.matchAll(/\(([^)]*)\)/g)) {
       if ((m[1]!.match(/\d+/g) ?? []).some((d) => Number(d) > 64)) throw new Error('ユークリッドは64まで');
     }
@@ -112,12 +150,34 @@ export function compileMusic(code: string): any {
       case 'ArrowFunctionExpression': {
         const p = node.params;
         if (p.length !== 1 || p[0].type !== 'Identifier' || node.body.type === 'BlockStatement') break;
-        return (x: any) => run(node.body, new Map(env).set(p[0].name, x));
+        return (x: any) => {
+          if (failed) throw failed;
+          const before = recount;
+          recount ||= counted.has(node);
+          try {
+            const out = run(node.body, new Map(env).set(p[0].name, x));
+            counted.add(node);
+            return out;
+          } catch (e) { throw failed = e as Error; } finally { recount = before; }
+        };
       }
       case 'CallExpression': {
         const { callee } = node;
-        if (callee.type === 'Identifier' && !ROOTS.has(callee.name)) throw new Error(`使えない名前です: ${callee.name}`);
-        const args = node.arguments.map((a: any) => run(a, env));
+        if (callee.type === 'Identifier' && callee.name !== 'say' && !ROOTS.has(callee.name)) throw new Error(`使えない名前です: ${callee.name}`);
+        if (callee.name === 'say') {
+          const text = node.arguments.length === 1 && node.arguments[0].type === 'Literal' ? node.arguments[0].value : undefined;
+          if (typeof text !== 'string' || !PHRASE.test(text)) throw new Error('say() には、40文字までの言葉を1つだけ書いてください');
+          if (phrases.add(text).size > 6) throw new Error('言葉は6つまでです');
+          return lib.pure({ s: 'say', phrase: text });
+        }
+        // stack の中身や、.gain("...") のような値の並びは、音の数を掛け算では増やさない
+        const jobs = node.arguments.map((a: any) => () => run(a, env));
+        if (callee.type === 'MemberExpression' && !callee.computed && METHODS.has(callee.property.name) && !MULTIPLIERS.has(callee.property.name) && !COUNTS.has(callee.property.name)) {
+          jobs.push(() => run(callee.object, env));
+        }
+        const split = jobs.length > node.arguments.length || (callee.type === 'Identifier' && BESIDE.has(callee.name));
+        const args = split ? beside<any>(jobs) : jobs.map((job: () => any) => job());
+        const inner = jobs.length > node.arguments.length ? args.pop() : undefined;
         if (callee.type === 'Identifier' && ROOTS.has(callee.name)) {
           const fn = lib[callee.name];
           if (typeof fn !== 'function') throw new Error(`関数ではありません: ${callee.name}`);
@@ -130,7 +190,7 @@ export function compileMusic(code: string): any {
         if (!METHODS.has(name)) throw new Error(`使えないメソッドです: .${name}`);
         if (MULTIPLIERS.has(name) || COUNTS.has(name)) limit(name, node.arguments, args);
         if (COPIES.has(name)) copy(2);
-        const self = run(callee.object, env);
+        const self = inner ?? run(callee.object, env);
         if (!strudel.isPattern(self) || typeof (self as any)[name] !== 'function') throw new Error(`.${name} は存在しません`);
         return (self as any)[name](...args);
       }
@@ -144,10 +204,11 @@ export function compileMusic(code: string): any {
   // 8小節ぶん試しに展開して、音名と密度を確かめる
   for (let bar = 0; bar < 8; bar++) {
     const haps = (pat as any).queryArc(bar, bar + 1);
+    if (failed) throw failed; // 鳴らす途中のエラーは Strudel が握りつぶして無音にする
     if (haps.length > MAX_HAPS_PER_BAR) throw new Error(`音数が多すぎます（1小節 ${haps.length}）`);
     for (const h of haps) {
       if (typeof h.value !== 'object' || h.value === null) throw new Error('s() か note() で音にしてください');
-      if (h.value.s !== undefined && !SOUNDS.includes(h.value.s)) throw new Error(`知らない音です: ${h.value.s}`);
+      if (h.value.s !== undefined && !SOUNDS.includes(h.value.s) && !(h.value.s === 'say' && phrases.has(h.value.phrase))) throw new Error(`知らない音です: ${h.value.s}`);
       for (const [k, v] of Object.entries(h.value)) if (typeof v === 'number' && !Number.isFinite(v)) throw new Error(`${k} が数値になっていません`);
     }
   }
@@ -178,10 +239,12 @@ const WEIGHTS = { hash: 1, noise: 5, fbm: 25, palette: 2, rot: 2, img: 10, imgTi
 /** 計算式は、この文字数を組み込み関数1回分と数える */
 const CHARS_PER_UNIT = 20;
 const MAX_COST = 10000;
+/** 頂点は数万個なので、1個あたりはこれより軽くする */
+const MAX_VERTEX_COST = 2000;
 const FUNCTION = /^\s*(?:(?:highp|mediump|lowp)\s+)?\w+\s+(\w+)\s*\([^()]*\)\s*$/;
 
 /** ループと関数の呼び出しを掛け合わせた、1画素あたりの重さを確かめる。知らない形は通さない */
-function checkCost(src: string) {
+function checkCost(src: string, max: number) {
   const cost = new Map<string, number>(Object.entries(WEIGHTS));
   // まだ重さの分からない定義の数。宣言だけ先に書く方法を見落としても、ここで止まる
   const ahead = new Map<string, number>();
@@ -199,7 +262,7 @@ function checkCost(src: string) {
       if (name) {
         ahead.set(name, (ahead.get(name) ?? 0) - 1);
         const c = bodyCost(src.slice(from, i + 1), cost, ahead);
-        if (!(c <= MAX_COST)) throw new Error(`${name} が重すぎます（ループと関数の呼び出しを減らしてください）`);
+        if (!(c <= max)) throw new Error(`${name} が重すぎます（ループと関数の呼び出しを減らしてください）`);
         cost.set(name, Math.max(c, cost.get(name) ?? 0));
       }
       from = i + 1;
@@ -236,11 +299,30 @@ function bodyCost(body: string, cost: Map<string, number>, ahead: Map<string, nu
 
 /** GPU を固めやすい書き方を、コンパイル前に弾く。必ず戻り値（コメントを除いた、検査済みのコード）を使うこと */
 export function checkVisual(code: string): string {
+  return checkGlsl(code, [[/vec3\s+scene\s*\(\s*vec2\s+\w+\s*\)/, 'vec3 scene(vec2 uv)']], MAX_COST);
+}
+
+export const POINT_MODES = ['points', 'lines', 'strip'] as const;
+export const MAX_POINTS = 60000;
+const POINT_HEAD = /^\s*\/\/\s*mode\s*=\s*(\w+)\s+count\s*=\s*(\d+)[^\r\n]*(?:\r?\n|$)/;
+/** 1行目の「// mode=points count=20000」を読む */
+export function readPoints(code: string): { mode: (typeof POINT_MODES)[number]; count: number; body: string } {
+  const m = code.match(POINT_HEAD), mode = POINT_MODES.find((x) => x === m?.[1]), count = Number(m?.[2]);
+  if (!m || !mode || !(count >= 2 && count <= MAX_POINTS)) throw new Error(`1行目に // mode=points count=20000 の形で書いてください（mode は ${POINT_MODES.join('・')}、count は${MAX_POINTS}まで）`);
+  return { mode, count, body: code.slice(m[0].length) };
+}
+/** 頂点シェーダー。映像と同じ決まりで調べ、1行目だけを付け直して返す */
+export function checkPoints(code: string): string {
+  const { mode, count, body } = readPoints(code);
+  return `// mode=${mode} count=${count}\n` + checkGlsl(body, [[/vec4\s+place\s*\(\s*float\s+\w+\s*\)/, 'vec4 place(float id)'], [/vec3\s+tint\s*\(\s*float\s+\w+\s*\)/, 'vec3 tint(float id)']], MAX_VERTEX_COST);
+}
+
+function checkGlsl(code: string, needs: [RegExp, string][], max: number): string {
   if (code.includes('\\')) throw new Error('\\ は使えません');
   const src = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ').trim();
   if (/\/\*|\*\//.test(src)) throw new Error('コメントが閉じていません');
   if (src.length > 5000) throw new Error('コードが長すぎます（5000文字まで）');
-  if (!/vec3\s+scene\s*\(\s*vec2\s+\w+\s*\)/.test(src)) throw new Error('vec3 scene(vec2 uv) を定義してください');
+  for (const [re, name] of needs) if (!re.test(src)) throw new Error(`${name} を定義してください`);
   if (/\b(while|do)\b/.test(src)) throw new Error('while は使えません');
   if (/#/.test(src)) throw new Error('プリプロセッサは使えません');
   if (/\buniform\b|\bvoid\s+main\b/.test(src)) throw new Error('uniform と main は用意済みです');
@@ -263,6 +345,6 @@ export function checkVisual(code: string): string {
     if (writes > heads * 2) throw new Error(`ループ変数 ${m[2]} は書き換えられません`);
   }
   if (total > 512) throw new Error('ループが重すぎます（掛け合わせて512まで）');
-  checkCost(src);
+  checkCost(src, max);
   return src;
 }

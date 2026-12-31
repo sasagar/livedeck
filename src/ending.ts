@@ -5,7 +5,7 @@ export interface Ending { start: number; bars: number; by: string }
 export const ENDING_BARS = [0, 4, 8, 16] as const;
 /** 最後の一打のあと、余韻を待つ小節数 */
 export const TAIL = 2;
-const LEAVES: Record<Part, number> = { synth: 0.5, bass: 0.75, drums: 1 };
+const LEAVES: Record<Part, number> = { voice: 0.25, synth: 0.5, bass: 0.75, drums: 1 };
 
 export const finalBar = (e: Ending) => e.start + e.bars;
 

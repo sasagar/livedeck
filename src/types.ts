@@ -1,9 +1,17 @@
 import type { GestureName, Move, MoveSpec, Param } from './automation';
+import type { DeckId, Eq, Style, Swap } from './decks';
 import type { Ending } from './ending';
+import type { GenreName } from './riffs';
 
-export const PARTS = ['drums', 'bass', 'synth'] as const;
+export const PARTS = ['drums', 'bass', 'synth', 'voice'] as const;
 export type Part = (typeof PARTS)[number];
-export type Slot = Part | 'visual';
+/** 映像は2人で書いて重ねる。visual が面（フラグメントシェーダー）、points が点と線（頂点シェーダー） */
+export const SCREENS = ['visual', 'points'] as const;
+export type Screen = (typeof SCREENS)[number];
+export type Slot = Part | Screen;
+export const SLOTS = [...PARTS, ...SCREENS] as const;
+export const isPart = (s: Slot): s is Part => (PARTS as readonly string[]).includes(s);
+export interface Deck { genre: string; status: 'ready' | 'writing'; parts: Record<Part, Track>; eq: Eq }
 
 export const IMAGE_SLOTS = 8;
 /** on が false の画像は、映像コードから参照されても表示しない */
@@ -14,7 +22,7 @@ export const LAYER_EVERY = [0.25, 0.5, 1, 2, 4, 8] as const;
 
 export type Macros = Record<Param, number>;
 export interface Track { code: string; by: string; mute: boolean }
-export interface Change { id: string; slot: Slot; code: string; bar: number; by: string; cue?: string }
+export interface Change { id: string; slot: Slot; code: string; bar: number; by: string; cue?: string; /** 音の担当だけ */ deck?: DeckId }
 /** 自動進行が出した指示の by。人の指示があると取り下げられる */
 export const AUTO = '自動';
 /** 操作画面から直接来た指示の by。MCP と HTTP の名前には必ず接頭辞が付くので、かぶらない */
@@ -34,7 +42,11 @@ export interface Settings {
 export interface State extends Settings {
   bar: number; stage: boolean; now?: Cue; next: Cue[];
   /** 自動進行が次に動く小節 */ autoAt?: number;
-  parts: Record<Part, Track>; visual: Track; macros: Macros; moves: Move[]; ending?: Ending;
+  decks: Record<DeckId, Deck>; /** 客席に出ているデッキ */ live: DeckId; swap?: Swap;
+  /** 指示を受けるデッキ。つなぎが始まると次の曲へ移る */ focus: DeckId;
+  /** decks[focus].parts と同じもの */ parts: Record<Part, Track>;
+  /** リフ集にあるジャンル */ genres: string[];
+  visual: Track; points: Track; macros: Macros; moves: Move[]; ending?: Ending;
   images: ImageAsset[]; layer: Layer;
   queue: Change[]; inbox: InboxItem[]; log: LogLine[];
   crew: Record<string, { model: string; busy: boolean; ms: number; turns: number }>;
@@ -42,7 +54,10 @@ export interface State extends Settings {
 
 export type Command =
   | { type: 'direct'; text: string; target?: Slot }
-  | { type: 'code'; slot: Slot; code: string }
+  | { type: 'code'; slot: Slot; code: string; deck?: DeckId }
+  | { type: 'next'; genre?: GenreName; text?: string; /** false なら書くだけで、つながない */ go?: boolean }
+  | { type: 'swap'; style?: Style; cells?: string | string[] }
+  | { type: 'eq'; deck: DeckId; low?: number; high?: number; vol?: number }
   | { type: 'mix'; mute?: Partial<Record<Slot, boolean>>; macros?: Partial<Macros> }
   | { type: 'automate'; gesture?: GestureName; moves?: MoveSpec[] }
   | { type: 'release'; params?: Param[] }
@@ -59,10 +74,12 @@ export type ToStage =
   | { type: 'state'; state: State }
   | { type: 'schedule'; change: Change }
   | { type: 'cancel'; id: string }
-  | { type: 'check'; id: string; code: string }
+  | { type: 'check'; id: string; slot: Screen; code: string }
   | { type: 'replaced' };
 /** サーバーだけが再起動したとき、鳴っている内容をステージから返すためのもの */
-export interface Resume { bpm: number; quantum: number; showCode: boolean; intake: Settings['intake']; bar: number; codes: Record<Slot, string>; mute: Record<Slot, boolean>; macros: Macros; moves: Move[]; ending?: Ending; layer: Layer; now?: Cue }
+export interface Resume { bpm: number; quantum: number; showCode: boolean; intake: Settings['intake']; bar: number; 
+  live: DeckId; swap?: Swap; decks: Record<DeckId, { genre: string; eq: Eq; codes: Record<Part, string>; mute: Record<Part, boolean> }>;
+  screens: Record<Screen, { code: string; mute: boolean }>;  macros: Macros; moves: Move[]; ending?: Ending; layer: Layer; now?: Cue }
 export type FromStage =
   | { type: 'hello'; resume?: Resume }
   | { type: 'bar'; bar: number }

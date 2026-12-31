@@ -1,12 +1,12 @@
 import { GESTURE_NAMES, GESTURES, macrosAt, type Param } from '../automation';
+import { cellAt, DECKS, EQ, eqAt, other, STYLE_NAMES, STYLES, swapEnd, type DeckId, type Style } from '../decks';
 import { finalBar } from '../ending';
-import { AUTO, PARTS, type Command, type Cue, type Layer, type Macros, type Slot, type State } from '../types';
+import { AUTO, isPart, SLOTS, type Command, type Cue, type Layer, type Macros, type Slot, type State } from '../types';
 
 const $ = <T extends HTMLElement = HTMLElement>(q: string, root: ParentNode = document) => root.querySelector<T>(q)!;
 const input = (q: string) => $<HTMLInputElement>(q);
-const SLOTS: Slot[] = [...PARTS, 'visual'];
-const NAMES: Record<string, string> = { drums: 'ドラム', bass: 'ベース', synth: 'シンセ', visual: '映像', conductor: '指揮者' };
-const FX: Record<Param, string> = { filter: 'フィルター', crush: '粗さ', space: '響き', kaleido: '万華鏡', glitch: '崩し', image: '画像' };
+const NAMES: Record<string, string> = { drums: 'ドラム', bass: 'ベース', synth: 'シンセ', voice: '声', visual: '映像（面）', points: '映像（点と線）', conductor: '指揮者', mixer: 'つなぎ', vfx: '映像の効果', fixSound: '音の直し', fixLight: '光の直し', fixShape: '形の直し' };
+const FX: Record<Param, string> = { filter: 'フィルター', crush: '粗さ', space: '響き', kaleido: '万華鏡', glitch: '崩し', tile: '敷き詰め', trail: '残像', image: '画像' };
 const PROGRESS = { writing: '書いています', ready: '準備できました', failed: '見送り' };
 /** 誰の、どんな言葉から来た指示か */
 const describe = (c: Cue) => (c.caption && c.caption !== c.text ? `${c.by}「${c.text}」` : c.by);
@@ -16,17 +16,19 @@ let barAt = 0;
 
 const send = (c: Command) => { if (ws?.readyState === 1) ws.send(JSON.stringify(c)); };
 const settings = (s: Partial<State>) => send({ type: 'settings', settings: s });
-const track = (s: State, slot: Slot) => (slot === 'visual' ? s.visual : s.parts[slot]);
+let editing: 'focus' | 'idle' = 'focus';
+const editDeck = (s: State): DeckId => (editing === 'focus' ? s.focus : other(s.focus));
+const track = (s: State, slot: Slot) => (isPart(slot) ? s.decks[editDeck(s)].parts[slot] : s[slot]);
 const el = (tag: string, text = '', cls = '') => Object.assign(document.createElement(tag), { textContent: text, className: cls });
 
 for (const slot of SLOTS) {
   const box = el('article', '', 'track');
   box.dataset.slot = slot;
-  box.innerHTML = `<header><h2>${NAMES[slot]}</h2><small></small><button class="revert" hidden>戻す</button><button class="send">次の区切りで反映</button><button class="mute">ミュート</button></header><textarea spellcheck="false" aria-label="${NAMES[slot]}のコード" rows="${slot === 'visual' ? 12 : 3}"></textarea>`;
+  box.innerHTML = `<header><h2>${NAMES[slot]}</h2><small></small><button class="revert" hidden>戻す</button><button class="send">次の区切りで反映</button><button class="mute">ミュート</button></header><textarea spellcheck="false" aria-label="${NAMES[slot]}のコード" rows="${isPart(slot) ? 3 : 10}"></textarea>`;
   $('#tracks').append(box);
   const area = $<HTMLTextAreaElement>('textarea', box);
   const dirty = (on: boolean) => { box.classList.toggle('dirty', on); $('.revert', box).hidden = !on; };
-  const submit = () => { send({ type: 'code', slot, code: area.value }); dirty(false); };
+  const submit = () => { send({ type: 'code', slot, code: area.value, ...(isPart(slot) && editing === 'idle' ? { deck: editDeck(state!) } : {}) }); dirty(false); };
   area.oninput = () => dirty(true);
   area.onkeydown = (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } };
   $('.send', box).onclick = submit;
@@ -34,6 +36,26 @@ for (const slot of SLOTS) {
   $('.mute', box).onclick = () => send({ type: 'mix', mute: { [slot]: !track(state!, slot).mute } });
 }
 
+// ミュートは鳴っているデッキにだけ効くので、裏のデッキの編集中は押せない
+for (const b of document.querySelectorAll<HTMLElement>('[data-edit]')) b.onclick = () => {
+  editing = b.dataset.edit as typeof editing;
+  for (const box of document.querySelectorAll('.track.dirty')) if (isPart((box as HTMLElement).dataset.slot as Slot)) $('.revert', box).click(); // 書きかけを別のデッキへ持ち込まない
+  if (state) render(state);
+};
+for (const d of DECKS) {
+  const box = $(`[data-deck=${d}]`);
+  box.innerHTML = `<h2>デッキ ${d} <b></b> <small></small></h2>${EQ.map((k) => `<label class="row">${{ low: '低音', high: '高音', vol: '音量' }[k]} <input data-eq="${k}" type="range" min="0" max="1" step="0.01"></label>`).join('')}`;
+  for (const i of box.querySelectorAll<HTMLInputElement>('input')) i.oninput = () => send({ type: 'eq', deck: d, [i.dataset.eq!]: Number(i.value) });
+}
+$('#cells').append(...Array.from({ length: 64 }, () => el('i')));
+$('#style').append(...STYLE_NAMES.map((v) => Object.assign(document.createElement('option'), { value: v, textContent: STYLES[v].label })));
+const nextTrack = (go: boolean) => {
+  send({ type: 'next', genre: $<HTMLSelectElement>('#genre').value || undefined, text: input('#text').value.trim() || undefined, go });
+  input('#text').value = '';
+};
+$('#nextTrack').onclick = () => nextTrack(true);
+$('#load').onclick = () => nextTrack(false);
+$('#go').onclick = () => send({ type: 'swap', style: $<HTMLSelectElement>('#style').value as Style });
 $('#play').onclick = () => settings({ playing: !state?.playing });
 $('#end').onclick = () => send(state?.ending ? { type: 'encore' } : { type: 'finish', bars: Number($<HTMLSelectElement>('#bars').value) });
 $('#advance').onclick = () => send({ type: 'steer', auto: 'now' });
@@ -119,7 +141,7 @@ for (const pad of document.querySelectorAll<HTMLElement>('.pad')) {
 document.addEventListener('keydown', (e) => {
   if ((e.target as HTMLElement).matches('input, textarea, select') || e.metaKey || e.ctrlKey) return;
   const slot = SLOTS[Number(e.key) - 1];
-  if (slot && state) send({ type: 'mix', mute: { [slot]: !track(state, slot).mute } });
+  if (slot && state) send({ type: 'mix', mute: { [slot]: !(isPart(slot) ? state.parts[slot] : state[slot]).mute } });
   if (e.key === '/') { e.preventDefault(); input('#text').focus(); }
 });
 
@@ -148,7 +170,24 @@ function render(s: State) {
     if (!box.classList.contains('dirty') && area.value !== t.code) area.value = t.code;
     $('small', box).textContent = t.by;
     $('.mute', box).setAttribute('aria-pressed', String(t.mute));
+    $<HTMLButtonElement>('.mute', box).disabled = isPart(slot) && editing === 'idle';
   }
+  for (const b of document.querySelectorAll<HTMLElement>('[data-edit]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.edit === editing));
+    b.textContent = b.dataset.edit === 'focus' ? `鳴っているデッキ ${s.focus}` : `裏のデッキ ${other(s.focus)}`;
+  }
+  for (const d of DECKS) {
+    const box = $(`[data-deck=${d}]`), deck = s.decks[d];
+    box.classList.toggle('on', d === s.live);
+    $('h2 b', box).textContent = deck.genre;
+    $('h2 small', box).textContent = d === s.live ? '放送中' : deck.status === 'writing' ? '書いています' : '待機中';
+  }
+  if ($('#genre').childElementCount === 1) $('#genre').append(...s.genres.map((g) => Object.assign(document.createElement('option'), { value: g, textContent: g })));
+  const idle = s.decks[other(s.focus)], busySwap = Boolean(s.swap), live = s.playing && s.stage;
+  $('#swap p').textContent = s.swap ? '' : idle.status === 'writing' ? `${idle.genre} を書いています` : `次は ${idle.genre}`;
+  $<HTMLButtonElement>('#go').disabled = !live || busySwap || idle.status === 'writing' || Boolean(s.ending);
+  $<HTMLButtonElement>('#nextTrack').disabled = !live || busySwap || Boolean(s.ending);
+  $<HTMLButtonElement>('#load').disabled = busySwap || Boolean(s.ending);
   $('#crew').replaceChildren(...Object.entries(s.crew).map(([role, c]) =>
     el('span', `${NAMES[role]} (${c.model}) ${c.busy ? '考え中…' : c.ms ? `${(c.ms / 1000).toFixed(1)}秒` : '待機'}・${c.turns}回`, c.busy ? 'busy' : '')));
   const button = (label: string, fn: () => void) => { const b = el('button', label); b.onclick = fn; return b; };
@@ -170,7 +209,7 @@ function render(s: State) {
     ...loose.map((q) => {
       const li = el('li'), count = el('b', '', 'count');
       count.dataset.bar = String(q.bar);
-      li.append(count, el('p', `${NAMES[q.slot]}のコード`), el('small', q.by), button('やめる', () => send({ type: 'cancel', id: q.id })));
+      li.append(count, el('p', `${NAMES[q.slot]}のコード${q.deck && q.deck !== s.focus ? `（デッキ ${q.deck}）` : ''}`), el('small', q.by), button('やめる', () => send({ type: 'cancel', id: q.id })));
       return li;
     }));
   $<HTMLButtonElement>('#advance').disabled = !(s.playing && s.stage) || s.next.some((c) => c.by === AUTO);
@@ -192,6 +231,13 @@ function tick() {
     dot.style.top = `${(1 - macros[ky]) * 100}%`;
     dot.classList.toggle('moving', state.moves.some((m) => m.param === kx || m.param === ky));
   }
+  for (const d of DECKS) {
+    const eq = eqAt(state.decks[d].eq, d, live ? state.swap : undefined, pos);
+    for (const i of document.querySelectorAll<HTMLInputElement>(`[data-deck=${d}] input`)) if (!i.matches(':active')) i.value = String(eq[i.dataset.eq as keyof typeof eq]);
+  }
+  const w = state.swap, at = w ? cellAt(w, pos) : -1;
+  [...$('#cells').children].forEach((c, i) => { const v = w?.cells[i] ?? ''; c.className = `${v === '+' ? 'both' : v}${i === at ? ' at' : i < at ? ' past' : ''}`; c.textContent = v; });
+  if (w) $('#swap p').textContent = pos < w.start ? `あと${Math.ceil(w.start - pos)}小節でつなぎます` : `つないでいます（残り${Math.max(1, Math.ceil(swapEnd(w) - pos))}小節）`;
   for (const p of ['space', 'image'] as const) if (!input(`#${p}`).matches(':active')) input(`#${p}`).value = String(macros[p]);
   $('#clock b').textContent = live ? String(Math.floor(pos) + 1) : '–';
   $('#clock span').textContent = !live ? '停止中' : state.ending ? (pos < finalBar(state.ending) ? `終わりまで ${Math.ceil(finalBar(state.ending) - pos)}` : '余韻') : `次の区切り ${Math.ceil(q - (pos % q))}`;
