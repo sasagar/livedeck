@@ -1,0 +1,2 @@
+https://youtube.com/shorts/NZBY7RBADUk
+これを見ると頂点シェーダーなどの話が出ていますが、実装されていますか？
