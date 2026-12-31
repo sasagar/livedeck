@@ -29,7 +29,9 @@ const COPIES = new Set(['off', 'superimpose', 'jux']);
 const NUMBER = /\d*\.?\d+/g;
 const LIMITS: Record<string, number> = { gain: 1, velocity: 1, shape: 0.8, delay: 0.8, delayfeedback: 0.8, room: 1, roomsize: 8, resonance: 25, hresonance: 25 };
 const MAX_DENSITY = 2048;
-const MAX_HAPS_PER_BAR = 128;
+/** 並べた分も足した、音の総数の見積もり。試し演奏の8小節より後に隠れた音も、ここで数える */
+const MAX_TOTAL = 8192;
+export const MAX_HAPS_PER_BAR = 128;
 
 /** その倍率が掛かる範囲の先頭。はっきり分からない形は、安全のため全体とみなす */
 function startOf(text: string, at: number): number {
@@ -59,9 +61,12 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
   // x => ... は鳴らすたびに呼び直される。重さは1か所につき1回だけ数えないと、演奏中に上限へ達して無音になる
   const counted = new Set<unknown>();
   let recount = false, failed: Error | undefined;
-  const multiply = (n: number) => {
+  let total = 1;
+  const multiply = (n: number, sum = n) => {
     if (recount) return;
     if (n > 1) density *= n;
+    if (sum > 1) total *= sum;
+    if (!(total <= MAX_TOTAL)) throw new Error('音が多すぎます');
     if (!(density <= MAX_DENSITY)) throw new Error('音が細かすぎます');
   };
   // 速くする・遅くする倍率。0.001 で割るのも 1000 倍と同じに数える
@@ -73,10 +78,17 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
   const speed = (n: number, inverse = false) => multiply(factor(n, inverse));
   /** 並んでいるだけで掛け合わさらない部分。いちばん細かいものと、合計で確かめる */
   const beside = <T>(jobs: (() => T)[]): T[] => {
-    const base = density, peaks: number[] = [];
-    const out = jobs.map((job) => { density = base; const x = job(); peaks.push(density); return x; });
-    density = Math.max(base, ...peaks);
-    if (peaks.reduce((a, b) => a + b, 0) > MAX_DENSITY * 2) throw new Error('音が細かすぎます');
+    if (recount || !jobs.length) return jobs.map((job) => job());
+    const base = density, all = total;
+    let peak = base, sum = 0;
+    const out = jobs.map((job) => {
+      density = base; total = all;
+      const x = job();
+      peak = Math.max(peak, density); sum += total;
+      return x;
+    });
+    density = peak; total = sum; // 合計は外側へ持ち越す。stack を入れ子にしても数え直しにならない
+    if (total > MAX_TOTAL) throw new Error('音が多すぎます');
     return out;
   };
   let copies = 1;
@@ -95,9 +107,13 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
     for (const m of text.matchAll(/(-?\d+)\s*\.\.\s*(-?\d+)/g)) spans.push({ from: 0, to: text.length, by: Math.abs(Number(m[2]) - Number(m[1])) + 1 });
     if (/\.\.\s*[^\s\d-]/.test(text)) throw new Error('.. は数字どうしで使ってください');
     for (const m of text.matchAll(/[*!%]\s*(-?\d*\.?\d+)/g)) mark(m, factor(Number(m[1])));
-    let peak = 1;
-    for (const { from } of spans) peak = Math.max(peak, spans.reduce((n, x) => (x.from <= from && from < x.to ? n * x.by : n), 1));
-    multiply(peak);
+    let peak = 1, sum = 0;
+    for (const { index } of text.matchAll(/[\w~.#-]+/g)) {
+      const n = spans.reduce((n, x) => (x.from <= index && index < x.to ? n * x.by : n), 1);
+      peak = Math.max(peak, n);
+      sum += n;
+    }
+    multiply(peak, sum);
     for (const m of text.matchAll(/\(([^)]*)\)/g)) {
       if ((m[1]!.match(/\d+/g) ?? []).some((d) => Number(d) > 64)) throw new Error('ユークリッドは64まで');
     }

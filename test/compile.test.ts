@@ -141,3 +141,8 @@ test('並べた音の細かさは掛け合わせず、それでも上限は守�
   compileMusic('note("<[a1 a1*2 c2 a1]*4 [a1!3 g1]*4>").s("sawtooth").lpf("<400 800>*2").gain("[.6 .4]*8")');
   for (const code of ['stack(s("bd*4"), s("hh*4")).fast(64).ply(16)', 'stack(s("bd*64").ply(64), s("hh"))', 's("[[[bd*16]*16 hh]*16 sd]")', 's("bd*16*16*16")', 's("<bd*16 hh>*16 * 16")', 's("[bd(3,8)*64]*64")', 's("{bd*16 hh}%64").fast(4)', 's("bd").struct("x*64").ply(64)', 's("[bd ]*64").struct("[x*64]*64")', `stack(${'s("hh*128"),'.repeat(40)} s("bd"))`]) expect(() => compileMusic(code), code).toThrow();
 });
+test('試し演奏より後の小節に隠した大量の音を拒否する', () => {
+  const late = (n: number) => `[${Array(n).fill('bd*2000').join(',')}]`;
+  for (const code of [`s("<~ ~ ~ ~ ~ ~ ~ ~ ${late(60)}>")`, `s("<~!8 ${late(5)}>")`, `stack(${Array(3).fill('stack(s("<~!8 bd*1500>"), s("<~!8 hh*1500>"))').join(',')})`, 's("<~!8 [bd*1000,hh*1000]>").gain("[1 1 1]*4").ply(2).fast(3)'])
+    expect(() => compileMusic(code), code.slice(0, 60)).toThrow();
+});

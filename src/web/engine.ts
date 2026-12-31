@@ -3,7 +3,7 @@ import { getAudioContext, getSuperdoughAudioController, initAudio, registerSynth
 import { macrosAt, type Move } from '../automation';
 import { DECKS, deckOn, eqAt, flatEq, offAt, type DeckId, type Eq, type Swap } from '../decks';
 import { endingMacros, plays, type Ending } from '../ending';
-import { compileMusic } from '../compile';
+import { compileMusic, MAX_HAPS_PER_BAR } from '../compile';
 import { PARTS, type Macros, type Part, type State } from '../types';
 import { registerDrums } from './drums';
 import { prepareVoice, registerVoice } from './voice';
@@ -86,7 +86,10 @@ export class Engine {
 
   private entry(deck: DeckId, part: Part, bar: number) { const all = this.lines[deck][part]; return all.findLast((e) => e.bar <= bar) ?? all[0]; }
   private partPattern(deck: DeckId, part: Part, orbit: number) {
-    return new Pattern((state: any) => this.entry(deck, part, Math.floor(state.span.begin.valueOf()))?.pat.query(state) ?? [])
+    return new Pattern((state: any) => {
+      const haps = this.entry(deck, part, Math.floor(state.span.begin.valueOf()))?.pat.query(state) ?? [];
+      return haps.length > MAX_HAPS_PER_BAR ? haps.slice(0, MAX_HAPS_PER_BAR) : haps; // 検査した8小節より後で増えても、鳴らす数は増やさない
+    })
       .splitQueries().withValue((v: any) => ({ ...v, orbit }));
   }
 
