@@ -154,3 +154,15 @@ test('和音の値、struct、ユークリッドで音を増やす書き方も�
   ]) expect(() => compileMusic(code), code.slice(0, 60)).toThrow();
   for (const code of ['note("<[a3,c4,e4] [f3,a3,c4]>").struct("x(3,8)").add("<0,12>").gain("[.5 .3]*4")', 's("[bd(3,8),hh(5,16,2)]").gain(.4)', 's("bd").euclid(3,8).off(1/8, x => x.gain(.2))']) compileMusic(code);
 });
+test('見積もりをすり抜けて後の小節に隠した音は、展開の途中で打ち切る', () => {
+  const chord = (n: number, x: string, sep = ',') => `<1!8 [${Array(n).fill(x).join(sep)}]>`, late = `s("<~!8 [${Array(60).fill('bd').join(',')}]>")`;
+  for (const code of [
+    `s("bd*4").gain("${chord(40, '.5', '\\x2c')}").pan("${chord(40, '.5', '\\x2c')}").lpf("${chord(12, '900', '\\x2c')}")`,
+    `s("<bd!8 [${Array(30).fill('bd').join(',')}]>").every(1, x => x.gain(x).pan(x))`,
+    `${late}.gain("1*64").pan("1*64").lpf("900*64")`,
+  ]) {
+    const pat = compileMusic(code);
+    expect(pat.queryArc(8, 9).length, code.slice(0, 60)).toBe(0);
+    expect(pat.queryArc(0, 1).length, '軽い小節は、打ち切ったあとも鳴る').toBe(code.startsWith(late) ? 0 : code.includes('bd*4') ? 4 : 1);
+  }
+});

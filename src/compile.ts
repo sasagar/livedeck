@@ -32,6 +32,8 @@ const MAX_DENSITY = 2048;
 /** 並べた分も足した、音の総数の見積もり。試し演奏の8小節より後に隠れた音も、ここで数える */
 const MAX_TOTAL = 8192;
 export const MAX_HAPS_PER_BAR = 128;
+/** 1回の問い合わせで展開してよい音の数。途中のパターンの分も足す。見積もりをすり抜けたコードは、ここで打ち切る */
+const MAX_WORK = 16384;
 
 /** その倍率が掛かる範囲の先頭。はっきり分からない形は、安全のため全体とみなす */
 function startOf(text: string, at: number): number {
@@ -154,7 +156,20 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
     return (text.match(/"[^"]*"|`[^`]*`/g) ?? []).reduce((n, t) => n * commas(t.replace(/\([^)]*\)/g, '')), 1);
   };
 
+  // 書き方から見積もるだけでは必ず漏れがあるので、展開しながら実際の数も数える。超えたら以降は空を返す
+  let work = 0;
+  const meter = (pat: any): any => Object.assign(Object.create(pat), {
+    query: (state: any) => {
+      if (++work > MAX_WORK) return [];
+      const haps = pat.query(state);
+      return (work += haps.length) > MAX_WORK ? [] : haps;
+    },
+  });
   const run = (node: any, env: Map<string, any>): any => {
+    const out = evaluate(node, env);
+    return node.type !== 'Identifier' && strudel.isPattern(out) ? meter(out) : out;
+  };
+  const evaluate = (node: any, env: Map<string, any>): any => {
     switch ((node as Node).type) {
       case 'Literal':
         if (typeof node.value === 'string') return node.raw[0] === '"' ? pattern(node.value, node.start) : node.value;
@@ -236,12 +251,20 @@ export function compileMusic(code: string, phrases = new Set<string>()): any {
     throw new Error(`使えない書き方です: ${src.slice(node.start, node.end).slice(0, 40)}`);
   };
 
-  const pat = run(ast, new Map());
-  if (!strudel.isPattern(pat)) throw new Error('パターンになっていません');
+  const body = run(ast, new Map());
+  if (!strudel.isPattern(body)) throw new Error('パターンになっていません');
+  const pat = Object.assign(Object.create(body), {
+    query: (state: any) => {
+      work = 0;
+      const haps = (body as any).query(state);
+      return work > MAX_WORK ? [] : haps;
+    },
+  });
 
   // 8小節ぶん試しに展開して、音名と密度を確かめる
   for (let bar = 0; bar < 8; bar++) {
     const haps = (pat as any).queryArc(bar, bar + 1);
+    if (work > MAX_WORK) throw new Error('音が多すぎます');
     if (failed) throw failed; // 鳴らす途中のエラーは Strudel が握りつぶして無音にする
     if (haps.length > MAX_HAPS_PER_BAR) throw new Error(`音数が多すぎます（1小節 ${haps.length}）`);
     for (const h of haps) {
