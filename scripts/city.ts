@@ -49,30 +49,57 @@ const flat = (lon: number, lat: number) => { const [x, y] = local(ecef(lon, lat)
 
 // ---- PLATEAU ----
 const draco = await draco3d.createDecoderModule({});
-function readB3dm(b: Uint8Array): Solid[] {
-  if (new TextDecoder().decode(b.subarray(0, 4)) !== 'b3dm') throw new Error('3D Tiles 1.1（glb）のデータには、まだ対応していません。別の市区町村を指定してください');
-  const view = new DataView(b.buffer, b.byteOffset, b.byteLength), u32 = (at: number) => view.getUint32(at, true), text = (at: number, n: number) => JSON.parse(new TextDecoder().decode(b.subarray(at, at + n)));
-  const table = 28 + u32(12) + u32(16), extra = table + u32(20), glb = extra + u32(24);
-  if (!u32(20)) return []; // 建物の番号がない、遠景用の粗いタイル
-  const batch = text(table, u32(20)), size = u32(glb + 12), gltf = text(glb + 20, size), bin = glb + 20 + size + 8;
-  const column = (k: string, i: number): number => (Array.isArray(batch[k]) ? batch[k][i] : view.getFloat64(extra + batch[k].byteOffset + i * 8, true));
-  const solids: Solid[] = batch.gml_id.map((gml: string, i: number) => ({ id: gml, name: batch['gml:name']?.[i] ?? '', lon: batch._x ? column('_x', i) : NaN, lat: batch._y ? column('_y', i) : NaN, z0: batch._zmin ? column('_zmin', i) : NaN, points: [] }));
-  const center: V3 = gltf.extensions?.CESIUM_RTC?.center ?? [0, 0, 0];
+/** タイル1枚を読む。b3dm（3D Tiles 1.0）と glb（1.1）では、建物の情報の入れ方だけが違う */
+function readTile(b: Uint8Array): Solid[] {
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength), u32 = (at: number) => view.getUint32(at, true), text = (at: number, n: number) => new TextDecoder().decode(b.subarray(at, at + n));
+  const old = text(0, 4) === 'b3dm';
+  if (old && !u32(20)) return []; // 建物の番号がない、遠景用の粗いタイル
+  const table = old ? 28 + u32(12) + u32(16) : 0, extra = table + (old ? u32(20) : 0), glb = old ? extra + u32(24) : 0;
+  if (text(glb, 4) !== 'glTF') throw new Error('知らない形式のタイルです');
+  const size = u32(glb + 12), gltf = JSON.parse(text(glb + 20, size)), bin = glb + 20 + size + 8;
+  const center: V3 = [0, 0, 0], start = (i: number): number => bin + (gltf.bufferViews[i].byteOffset ?? 0);
+  let count: number, string: (k: string, i: number) => string, number: (k: string, i: number) => number;
+  if (old) {
+    const batch = JSON.parse(text(table, u32(20)));
+    (gltf.extensions?.CESIUM_RTC?.center ?? []).forEach((v: number, i: number) => { center[i] = v; });
+    count = batch.gml_id.length;
+    string = (k, i) => batch[k]?.[i] ?? '';
+    number = (k, i) => (!batch[k] ? NaN : Array.isArray(batch[k]) ? batch[k][i] : view.getFloat64(extra + batch[k].byteOffset + i * 8, true));
+  } else {
+    const t = gltf.extensions?.EXT_structural_metadata?.propertyTables?.[0];
+    if (!t) return [];
+    const [x, y, z] = gltf.nodes?.[0]?.translation ?? [0, 0, 0];
+    center.splice(0, 3, x, -z, y); // glTF は y が上
+    count = t.count;
+    string = (k, i) => { const p = t.properties[k]; if (!p) return ''; const from = u32(start(p.stringOffsets) + i * 4); return text(start(p.values) + from, u32(start(p.stringOffsets) + i * 4 + 4) - from); };
+    number = (k, i) => (t.properties[k] ? view.getFloat64(start(t.properties[k].values) + i * 8, true) : NaN);
+  }
+  const solids: Solid[] = Array.from({ length: count }, (_, i) => ({ id: string('gml_id', i), name: string('gml:name', i), lon: number('_x', i), lat: number('_y', i), z0: number('_zmin', i), points: [] }));
   for (const mesh of gltf.meshes) for (const prim of mesh.primitives) {
-    const packed = prim.extensions?.KHR_draco_mesh_compression;
-    if (!packed) throw new Error('Draco で圧縮されていないデータには対応していません');
-    const at = gltf.bufferViews[packed.bufferView], decoder = new draco.Decoder(), m = new draco.Mesh(), raw = new draco.DecoderBuffer();
-    const bytes = b.subarray(bin + (at.byteOffset ?? 0), bin + (at.byteOffset ?? 0) + at.byteLength);
+    const packed = prim.extensions?.KHR_draco_mesh_compression, id = old ? '_BATCHID' : '_FEATURE_ID_0';
+    const add = (corner: number[], pos: (i: number) => number, owner: (i: number) => number) => solids[Math.round(owner(corner[0]!))]!.points.push(...corner.map((i) => local([center[0] + pos(i * 3), center[1] - pos(i * 3 + 2), center[2] + pos(i * 3 + 1)])));
+    if (!packed) {
+      const other = gltf.extensionsRequired?.filter((e: string) => e !== 'CESIUM_RTC') ?? [];
+      if (other.length || (prim.mode ?? 4) !== 4) throw new Error(`対応していない形式です: ${other.join(', ') || `mode ${prim.mode}`}`);
+      const read = (index: number) => {
+        const a = gltf.accessors[index], [bytes, get] = ({ 5121: [1, 'getUint8'], 5123: [2, 'getUint16'], 5125: [4, 'getUint32'], 5126: [4, 'getFloat32'] } as const)[a.componentType as 5121]!;
+        const n = a.type === 'VEC3' ? 3 : 1, from = start(a.bufferView) + (a.byteOffset ?? 0), stride = gltf.bufferViews[a.bufferView].byteStride ?? bytes * n;
+        return { count: a.count as number, get: (i: number) => (view[get] as (at: number, little: boolean) => number).call(view, from + Math.floor(i / n) * stride + (i % n) * bytes, true) };
+      };
+      const pos = read(prim.attributes.POSITION), owner = read(prim.attributes[id]), corners = prim.indices === undefined ? { count: pos.count, get: (i: number) => i } : read(prim.indices);
+      for (let f = 0; f + 2 < corners.count; f += 3) add([corners.get(f), corners.get(f + 1), corners.get(f + 2)], pos.get, owner.get);
+      continue;
+    }
+    const at = start(packed.bufferView), decoder = new draco.Decoder(), m = new draco.Mesh(), raw = new draco.DecoderBuffer();
+    const bytes = b.subarray(at, at + gltf.bufferViews[packed.bufferView].byteLength);
     raw.Init(new Int8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), bytes.byteLength);
     const status = decoder.DecodeBufferToMesh(raw, m);
     if (!status.ok()) throw new Error(status.error_msg());
     const read = (key: string) => { const a = new draco.DracoFloat32Array(); decoder.GetAttributeFloatForAllPoints(m, decoder.GetAttributeByUniqueId(m, packed.attributes[key]), a); return a; };
-    const pos = read('POSITION'), owner = read('_BATCHID'), tri = new draco.DracoInt32Array();
-    const points = Array.from({ length: m.num_points() }, (_, i): V3 => local([center[0] + pos.GetValue(i * 3), center[1] - pos.GetValue(i * 3 + 2), center[2] + pos.GetValue(i * 3 + 1)])); // glTF は y が上
+    const pos = read('POSITION'), owner = read(id), tri = new draco.DracoInt32Array();
     for (let f = 0; f < m.num_faces(); f++) {
       decoder.GetFaceFromMesh(m, f, tri);
-      const v = [tri.GetValue(0), tri.GetValue(1), tri.GetValue(2)];
-      solids[Math.round(owner.GetValue(v[0]!))]!.points.push(...v.map((i) => points[i]!));
+      add([tri.GetValue(0), tri.GetValue(1), tri.GetValue(2)], (i) => pos.GetValue(i), (i) => owner.GetValue(i));
     }
     for (const x of [pos, owner, tri, raw, m, decoder]) draco.destroy(x);
   }
@@ -83,14 +110,13 @@ async function solidsOf(url: string): Promise<Solid[]> {
   const walk = (t: any, depth: number) => {
     const r = t.boundingVolume.region?.map((v: number) => v / RAD);
     if (r && (r[0] > lon0 + near.lon || r[2] < lon0 - near.lon || r[1] > lat0 + near.lat || r[3] < lat0 - near.lat)) return;
-    const uri = t.content?.uri ?? t.content?.url;
-    if (uri) tiles.push({ url: new URL(uri, url).href, depth });
+    for (const c of t.contents ?? [t.content]) if (c?.uri ?? c?.url) tiles.push({ url: new URL(c.uri ?? c.url, url).href, depth });
     for (const c of t.children ?? []) walk(c, depth + 1);
   };
   walk((await json(url)).root, 0);
   // 粗いタイルにも同じ建物が入っているので、いちばん細かいものを採る
   const found = new Map<string, Solid>();
-  const read = await pooled(tiles.sort((a, b) => b.depth - a.depth), async (t) => { const b = await download(t.url); return b ? readB3dm(b) : []; });
+  const read = await pooled(tiles.sort((a, b) => b.depth - a.depth), async (t) => { const b = await download(t.url); return b ? readTile(b) : []; });
   for (const s of read.flat()) if (!found.has(s.id) && s.points.length) found.set(s.id, s);
   return [...found.values()];
 }
@@ -310,7 +336,7 @@ const marked = new Set<Solid>(plan.marks.flatMap(([lon, lat]) => {
   const tower = towers.findIndex((t) => far(t) < 5);
   if (tower >= 0) return solids.filter((s) => s.id === `tower-${tower}`);
   const over = solids.filter((s) => s.rings && inside(s.rings, x, y));
-  return over.length ? over : solids.filter((s) => !s.bridge).reduce((a, b) => (far(b) < far(a) ? b : a));
+  return over.length ? over : solids.filter((s) => s.bridge === !!plan.bridge).reduce((a, b) => (far(b) < far(a) ? b : a));
 }));
 const chosen = solids.map((s) => ({ s, h: high(s) - low(s), d: Math.hypot(...middle(s)) }))
   .filter(({ s, h, d }) => marked.has(s) || (d < plan.radius && (h > 6 || d < 500 || s.bridge))).sort((a, b) => b.h - a.h);
@@ -319,6 +345,8 @@ const chosen = solids.map((s) => ({ s, h: high(s) - low(s), d: Math.hypot(...mid
 const spot = (s: Solid) => { const [x, y] = middle(s); return `[${(lon0 + x / (111320 * cosLat)).toFixed(5)}, ${(lat0 + y / 110950).toFixed(5)}]`; };
 console.log(['目印: ' + [...marked].map((s) => `${s.name || '名前なし'} ${(high(s) - low(s)).toFixed(0)}m`).join('、'), '中心から700m以内の高い建物:',
   ...chosen.filter((c) => c.d < 700 && !c.s.bridge).slice(0, 6).map((c) => `  ${c.h.toFixed(0)}m ${c.s.name || '名前なし'} ${spot(c.s)}`)].join('\n'));
+
+if (chosen.some((c) => c.s.bridge && c.h > 30)) console.log(`高い橋:\n${chosen.filter((c) => c.s.bridge && c.h > 30).slice(0, 12).map((c) => `  ${c.h.toFixed(0)}m ${c.s.name || '名前なし'} ${spot(c.s)}`).join('\n')}`);
 
 const vertices: number[] = [], faces: number[] = [], edges: number[] = [];
 for (const { s, h } of chosen) {

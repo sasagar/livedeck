@@ -81,9 +81,9 @@ bun run start
 - **エリアを選ぶ**: 裏で読み込み、次の区切りで入れ替わります。街が見えているときは、前後1小節ずつゆがみます。
 - **外から**: MCP は `set_city`、HTTP は `{"type":"city","area":"asakusa"}`。濃さは `mix` の `city` で変えます。
 
-データは Git に含めていません。`media/city/` に `.city` ファイルを置いて起動し直すと、選択欄に出ます。無くても、街以外はそのまま動きます。
+データは Git に含めていません。使いたい街を `bun run city shibuya` のように手元で作り、起動し直すと選択欄に出ます（公開データを取得して `media/city/` に置きます。同じ名前のファイルは上書きします）。名前を付けずに実行すると、作れる33か所の一覧が出ます。無くても、街以外はそのまま動きます。
 
-- **街を増やす**: `scripts/areas.ts` に中心の座標と市区町村コードなどを書き、`bun run city haneda` のように実行すると、公開データを取得して `media/city/` に作ります。建物は PLATEAU のものを使います。PLATEAU にない街は `footprints: true` にすると、国土地理院の地図の建物の形を立ち上げます。地図に高さはないので、調べて書いたもの以外は仮の高さです（成田・関西・中部・新千歳・神戸・仙台・広島・鹿児島・長崎・小松の各空港）。
+- **街を増やす**: `scripts/areas.ts` に中心の座標と市区町村コードなどを足すと、同じ手順で作れます。建物は PLATEAU のものを使います。PLATEAU にない街は `footprints: true` にすると、国土地理院の地図の建物の形を立ち上げます。地図に高さはないので、調べて書いたもの以外は仮の高さです（成田・関西・中部・新千歳・神戸・仙台・広島・鹿児島・長崎・小松の各空港）。
 
 3D都市モデル：国土交通省 [PLATEAU](https://www.mlit.go.jp/plateau/)（加工して作成）。建物を絞り込み、辺を抽出し、座標を10cm単位に丸めています。`bun run city` で作る街の道路・線路・滑走路・水面・地面の高さは、国土地理院の[ベクトルタイル](https://github.com/gsi-cyberjapan/optimal_bvmap)と[標高タイル](https://maps.gsi.go.jp/development/ichiran.html)を加工して作成しています。一部の空港のターミナルと管制塔の位置などは [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) を参照しました。
 

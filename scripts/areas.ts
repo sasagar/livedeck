@@ -9,10 +9,63 @@ export interface AreaPlan {
   /** [経度, 緯度, 高さ m]。その点を含む建物の高さ */ heights?: [number, number, number][];
   /** [経度, 緯度, 高さ m]。管制塔を立てる */ towers?: [number, number, number][];
   /** 空港。滑走路と誘導路を明るく描く（地図の「特定地区」の線。街なかでは公園などにも使われる） */ airport?: boolean;
+  /** 目印が橋 */ bridge?: boolean;
   /** m。orbit は回る半径、altitude は高さ、lookAt は目印の高さ */ camera: { orbit: number; altitude: number; lookAt: number };
 }
 
 export const PLANS: Record<string, AreaPlan> = {
+  shibuya: {
+    name: '渋谷', landmark: '渋谷スクランブルスクエア', center: [139.70224, 35.65838], cities: ['13113', '13110', '13103'], radius: 1200,
+    marks: [[139.70224, 35.65838]], camera: { orbit: 340, altitude: 300, lookAt: 195 },
+  },
+  tokyo: {
+    name: '東京駅', landmark: '東京駅 丸の内駅舎', center: [139.76599, 35.68125], cities: ['13101', '13102'], radius: 1200,
+    marks: [[139.76605, 35.68119]], camera: { orbit: 330, altitude: 235, lookAt: 40 },
+  },
+  akihabara: {
+    name: '秋葉原', landmark: '秋葉原ダイビル', center: [139.7722, 35.69932], cities: ['13101', '13106', '13105'], radius: 1200,
+    marks: [[139.77214, 35.6992]], camera: { orbit: 330, altitude: 250, lookAt: 100 },
+  },
+  asakusa: {
+    name: '浅草', landmark: '浅草寺 本堂', center: [139.79674, 35.71465], cities: ['13106', '13107'], radius: 1200,
+    marks: [[139.7967, 35.7148], [139.81092, 35.71024]], camera: { orbit: 300, altitude: 190, lookAt: 22 },
+  },
+  skytree: {
+    name: '押上・スカイツリー', landmark: '東京スカイツリー', center: [139.81093, 35.71024], cities: ['13107', '13106'], radius: 1200,
+    marks: [[139.81092, 35.71024]], camera: { orbit: 480, altitude: 330, lookAt: 390 },
+  },
+  toyosu: {
+    name: '豊洲', landmark: '豊洲駅前', center: [139.79434, 35.65492], cities: ['13108', '13102'], radius: 1200,
+    marks: [[139.7945, 35.65489]], camera: { orbit: 350, altitude: 270, lookAt: 120 },
+  },
+  odaiba: {
+    name: 'お台場・芝浦', landmark: 'レインボーブリッジ', center: [139.76272, 35.63699], cities: ['13103', '13102', '13108'], radius: 1200, bridge: true,
+    marks: [[139.76316, 35.63657], [139.76185, 35.63699], [139.76839, 35.63504], [139.75901, 35.63795]], camera: { orbit: 430, altitude: 190, lookAt: 70 },
+  },
+  shinagawa: {
+    name: '品川', landmark: '品川インターシティ', center: [139.74198, 35.6261], cities: ['13103', '13109'], radius: 1200,
+    marks: [[139.74194, 35.62646]], camera: { orbit: 340, altitude: 250, lookAt: 100 },
+  },
+  shibapark: {
+    name: '芝公園', landmark: '東京タワー', center: [139.74547, 35.65858], cities: ['13103'], radius: 1200,
+    marks: [[139.74547, 35.65858]], camera: { orbit: 330, altitude: 235, lookAt: 170 },
+  },
+  roppongi: {
+    name: '六本木', landmark: '六本木ヒルズ森タワー', center: [139.72913, 35.66026], cities: ['13103', '13113'], radius: 1200,
+    marks: [[139.72904, 35.66023]], camera: { orbit: 340, altitude: 330, lookAt: 190 },
+  },
+  shinjuku: {
+    name: '新宿', landmark: '東京都庁 第一本庁舎', center: [139.6917, 35.68961], cities: ['13104', '13113', '13114'], radius: 1200,
+    marks: [[139.69172, 35.6895]], camera: { orbit: 420, altitude: 350, lookAt: 215 },
+  },
+  ikebukuro: {
+    name: '池袋', landmark: 'サンシャイン60', center: [139.71815, 35.72942], cities: ['13116', '13105'], radius: 1200,
+    marks: [[139.71915, 35.72913]], camera: { orbit: 360, altitude: 310, lookAt: 215 },
+  },
+  tokyodome: {
+    name: '水道橋・東京ドーム', landmark: '東京ドーム', center: [139.75191, 35.70559], cities: ['13105', '13101', '13104'], radius: 1200,
+    marks: [[139.7519, 35.70559]], camera: { orbit: 330, altitude: 210, lookAt: 40 },
+  },
   haneda: {
     name: '羽田空港', landmark: '東京国際空港 管制塔', center: [139.78394, 35.55167], cities: ['13111', '14131'], radius: 1900, airport: true,
     marks: [[139.78394, 35.55167]], camera: { orbit: 400, altitude: 270, lookAt: 10 },
@@ -22,7 +75,7 @@ export const PLANS: Record<string, AreaPlan> = {
     marks: [[130.44701, 33.59849]], camera: { orbit: 400, altitude: 270, lookAt: 10 },
   },
   itami: {
-    name: '伊丹空港', landmark: '大阪国際空港 ターミナル', center: [135.441, 34.7905], cities: ['27203'], radius: 1900, airport: true,
+    name: '伊丹空港', landmark: '大阪国際空港 ターミナル', center: [135.441, 34.7905], cities: ['27203', '27204'], radius: 1900, airport: true,
     marks: [[135.44175, 34.79032], [135.44158, 34.7908]], camera: { orbit: 400, altitude: 270, lookAt: 10 },
   },
   'naha-airport': {
