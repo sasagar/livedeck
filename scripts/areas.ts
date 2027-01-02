@@ -10,6 +10,7 @@ export interface AreaPlan {
   /** [経度, 緯度, 高さ m]。管制塔を立てる */ towers?: [number, number, number][];
   /** 空港。滑走路と誘導路を明るく描く（地図の「特定地区」の線。街なかでは公園などにも使われる） */ airport?: boolean;
   /** 目印が橋 */ bridge?: boolean;
+  /** 目印の平らな屋根を、ふくらんだ屋根に置き換える（元データに丸みがないドーム用。形は推定）。縁の高さ、頂点の高さ、格子の間隔。m */ dome?: { edge: number; top: number; grid: number };
   /** m。orbit は回る半径、altitude は高さ、lookAt は目印の高さ */ camera: { orbit: number; altitude: number; lookAt: number };
 }
 
@@ -64,7 +65,7 @@ export const PLANS: Record<string, AreaPlan> = {
   },
   tokyodome: {
     name: '水道橋・東京ドーム', landmark: '東京ドーム', center: [139.75191, 35.70559], cities: ['13105', '13101', '13104'], radius: 1200,
-    marks: [[139.7519, 35.70559]], camera: { orbit: 330, altitude: 210, lookAt: 40 },
+    marks: [[139.7519, 35.70559]], dome: { edge: 31, top: 57, grid: 15.2 }, camera: { orbit: 330, altitude: 210, lookAt: 40 },
   },
   haneda: {
     name: '羽田空港', landmark: '東京国際空港 管制塔', center: [139.78394, 35.55167], cities: ['13111', '14131'], radius: 1900, airport: true,

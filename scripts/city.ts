@@ -6,11 +6,11 @@ import earcut from 'earcut';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PbfReader } from 'pbf';
-import { PLANS } from './areas';
+import { type AreaPlan, PLANS } from './areas';
 
 type V3 = [number, number, number];
 type P2 = [number, number];
-interface Solid { id: string; name: string; lon: number; lat: number; z0: number; /** 三角形ごとに3点。東・北・上（m） */ points: V3[]; /** 平面の形。地図から立ち上げた建物だけが持つ */ rings?: P2[][]; /** 地図のタイルの切れ目にある点。ここの辺は描かない */ seams?: Map<string, string[]> }
+interface Solid { id: string; name: string; lon: number; lat: number; z0: number; /** 三角形ごとに3点。東・北・上（m） */ points: V3[]; /** 平面の形。地図から立ち上げた建物だけが持つ */ rings?: P2[][]; /** 地図のタイルの切れ目にある点。ここの辺は描かない */ seams?: Map<string, string[]>; /** 面の角のほかに描く線。2点ずつ */ lines?: V3[] }
 
 const id = process.argv[2] ?? '', plan = Object.hasOwn(PLANS, id) ? PLANS[id] : undefined;
 if (!plan) { console.error(`使い方: bun run city <${Object.keys(PLANS).join(' | ')}>`); process.exit(1); }
@@ -338,6 +338,46 @@ const marked = new Set<Solid>(plan.marks.flatMap(([lon, lat]) => {
   const over = solids.filter((s) => s.rings && inside(s.rings, x, y));
   return over.length ? over : solids.filter((s) => s.bridge === !!plan.bridge).reduce((a, b) => (far(b) < far(a) ? b : a));
 }));
+function addDome(s: Solid, { edge, top, grid }: NonNullable<AreaPlan['dome']>) {
+  const z0 = low(s), flatTop = high(s) - 0.5, roof = s.points.filter((p) => p[2] > flatTop), walls: V3[] = [];
+  const span = (k: 0 | 1) => { const v = roof.map((p) => p[k]); return (Math.min(...v) + Math.max(...v)) / 2; };
+  const cx = span(0), cy = span(1);
+  // 真上から見た縁。中心から見た向きの順に並べる
+  const rim = [...new Map(roof.map((p) => [seamKey(p[0], p[1]), [p[0] - cx, p[1] - cy] as P2])).values()].map((p) => ({ p, a: Math.atan2(p[1], p[0]) })).sort((a, b) => a.a - b.a).map((q) => q.p);
+  for (let t = 0; t < s.points.length; t += 3) {
+    const face = s.points.slice(t, t + 3);
+    if (!face.every((p) => p[2] > flatTop)) walls.push(...face.map((p): V3 => [p[0], p[1], Math.min(p[2], z0 + edge)]));
+  }
+  const on = (x: number, y: number, r: number): V3 => [cx + x * r, cy + y * r, z0 + edge + (top - edge) * (1 - r * r)];
+  const steps = 20;
+  rim.forEach((a, i) => {
+    const b = rim[(i + 1) % rim.length]!;
+    for (let k = 0; k < steps; k++) {
+      const r = k / steps, q = (k + 1) / steps;
+      walls.push(on(...a, r), on(...a, q), on(...b, q));
+      if (k) walls.push(on(...a, r), on(...b, q), on(...b, r));
+    }
+  });
+  /** 中心からの割合。縁で1になる */
+  const ratio = (x: number, y: number) => {
+    for (const [i, a] of rim.entries()) {
+      const b = rim[(i + 1) % rim.length]!, d = a[0] * b[1] - a[1] * b[0], u = (x * b[1] - y * b[0]) / d, v = (a[0] * y - a[1] * x) / d;
+      if (u >= -1e-9 && v >= -1e-9) return u + v;
+    }
+    return 0;
+  };
+  s.lines = [];
+  const reach = Math.ceil(150 / grid), at = (along: number, side: number, turn: number): V3 | undefined => {
+    const x = (along - side * turn) * Math.SQRT1_2, y = (along * turn + side) * Math.SQRT1_2, r = ratio(x, y);
+    return r < 1 ? [cx + x, cy + y, z0 + edge + (top - edge) * (1 - r * r) + 0.3] : undefined;
+  };
+  for (const turn of [1, -1]) for (let n = -reach + 0.5; n <= reach; n++) for (let d = -150; d < 150; d += 3) {
+    const a = at(d, n * grid, turn), b = at(d + 3, n * grid, turn);
+    if (a && b) s.lines.push(a, b);
+  }
+  s.points = walls;
+}
+if (plan.dome) for (const s of marked) addDome(s, plan.dome);
 const chosen = solids.map((s) => ({ s, h: high(s) - low(s), d: Math.hypot(...middle(s)) }))
   .filter(({ s, h, d }) => marked.has(s) || (d < plan.radius && (h > 6 || d < 500 || s.bridge))).sort((a, b) => b.h - a.h);
 
@@ -368,9 +408,11 @@ for (const { s, h } of chosen) {
       else { side.count++; side.sharp ||= Math.abs(side.n[0] * unit[0] + side.n[1] * unit[1] + side.n[2] * unit[2]) < 0.9; }
     }
   }
+  for (let i = 0; i < (s.lines?.length ?? 0); i += 2) edges.push(vertex(s.lines![i]!), vertex(s.lines![i + 1]!));
   // 平らな面を三角形に割った線は捨て、角と縁だけを輪郭にする
+  const curved = s.lines && plan.dome ? base + plan.dome.edge * 10 + 3 : Infinity; // ドームの屋根は格子だけを描く
   const lines = (i: number) => s.seams?.get(`${vertices[i * 6]},${vertices[i * 6 + 1]}`);
-  for (const e of sides.values()) if ((e.sharp || e.count === 1) && !lines(e.a)?.some((l) => lines(e.b)?.includes(l))) edges.push(e.a, e.b);
+  for (const e of sides.values()) if (Math.max(vertices[e.a * 6 + 2]!, vertices[e.b * 6 + 2]!) < curved && (e.sharp || e.count === 1) && !lines(e.a)?.some((l) => lines(e.b)?.includes(l))) edges.push(e.a, e.b);
 }
 
 const terrain = Int16Array.from({ length: TERRAIN * TERRAIN }, (_, i) => {

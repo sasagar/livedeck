@@ -85,7 +85,7 @@ bun run start
 
 - **街を増やす**: `scripts/areas.ts` に中心の座標と市区町村コードなどを足すと、同じ手順で作れます。建物は PLATEAU のものを使います。PLATEAU にない街は `footprints: true` にすると、国土地理院の地図の建物の形を立ち上げます。地図に高さはないので、調べて書いたもの以外は仮の高さです（成田・関西・中部・新千歳・神戸・仙台・広島・鹿児島・長崎・小松の各空港）。
 
-3D都市モデル：国土交通省 [PLATEAU](https://www.mlit.go.jp/plateau/)（加工して作成）。建物を絞り込み、辺を抽出し、座標を10cm単位に丸めています。`bun run city` で作る街の道路・線路・滑走路・水面・地面の高さは、国土地理院の[ベクトルタイル](https://github.com/gsi-cyberjapan/optimal_bvmap)と[標高タイル](https://maps.gsi.go.jp/development/ichiran.html)を加工して作成しています。一部の空港のターミナルと管制塔の位置などは [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) を参照しました。
+3D都市モデル：国土交通省 [PLATEAU](https://www.mlit.go.jp/plateau/)（加工して作成）。建物を絞り込み、辺を抽出し、座標を10cm単位に丸めています。東京ドームの屋根は元データが平らなため、推定で丸くしています。`bun run city` で作る街の道路・線路・滑走路・水面・地面の高さは、国土地理院の[ベクトルタイル](https://github.com/gsi-cyberjapan/optimal_bvmap)と[標高タイル](https://maps.gsi.go.jp/development/ichiran.html)を加工して作成しています。一部の空港のターミナルと管制塔の位置などは [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) を参照しました。
 
 ## 終わらせ方
 
