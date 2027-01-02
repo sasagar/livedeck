@@ -6,7 +6,7 @@ import { AUTO, isPart, SLOTS, type Command, type Cue, type Layer, type Macros, t
 const $ = <T extends HTMLElement = HTMLElement>(q: string, root: ParentNode = document) => root.querySelector<T>(q)!;
 const input = (q: string) => $<HTMLInputElement>(q);
 const NAMES: Record<string, string> = { drums: 'ドラム', bass: 'ベース', synth: 'シンセ', voice: '声', visual: '映像（面）', points: '映像（点と線）', conductor: '指揮者', mixer: 'つなぎ', vfx: '映像の効果', fixSound: '音の直し', fixLight: '光の直し', fixShape: '形の直し' };
-const FX: Record<Param, string> = { filter: 'フィルター', crush: '粗さ', space: '響き', kaleido: '万華鏡', glitch: '崩し', tile: '敷き詰め', trail: '残像', image: '画像' };
+const FX: Record<Param, string> = { filter: 'フィルター', crush: '粗さ', space: '響き', kaleido: '万華鏡', glitch: '崩し', tile: '敷き詰め', trail: '残像', image: '画像', city: '街' };
 const PROGRESS = { writing: '書いています', ready: '準備できました', failed: '見送り' };
 /** 誰の、どんな言葉から来た指示か */
 const describe = (c: Cue) => (c.caption && c.caption !== c.text ? `${c.by}「${c.text}」` : c.by);
@@ -69,6 +69,8 @@ input('#showCode').onchange = () => settings({ showCode: input('#showCode').chec
 input('#approve').onchange = () => settings({ intake: input('#approve').checked ? 'approve' : 'open' });
 input('#space').oninput = () => send({ type: 'mix', macros: { space: Number(input('#space').value) } });
 input('#image').oninput = () => send({ type: 'mix', macros: { image: Number(input('#image').value) } });
+input('#city').oninput = () => send({ type: 'mix', macros: { city: Number(input('#city').value) } });
+$('#area').onchange = () => send({ type: 'city', area: $<HTMLSelectElement>('#area').value });
 $('#mode').onchange = () => send({ type: 'layer', mode: $<HTMLSelectElement>('#mode').value as Layer['mode'] });
 $('#every').onchange = () => send({ type: 'layer', every: Number($<HTMLSelectElement>('#every').value) });
 async function upload(files: Iterable<File>) {
@@ -159,6 +161,13 @@ function render(s: State) {
   $<HTMLSelectElement>('#quantum').value = String(s.quantum);
   input('#auto').checked = s.auto;
   renderImages(s);
+  const area = $<HTMLSelectElement>('#area');
+  if (area.childElementCount !== s.areas.length) area.replaceChildren(...s.areas.map((a) => new Option(a.name, a.id)));
+  area.value = s.city?.area ?? '';
+  area.disabled = input('#city').disabled = !s.areas.length;
+  const fly = el('b');
+  if (s.city && s.playing && s.stage && s.city.bar > s.bar) fly.dataset.bar = String(s.city.bar);
+  $('#fly').replaceChildren(s.areas.length ? fly : 'データがありません（media/city/）');
   $<HTMLSelectElement>('#mode').value = s.layer.mode;
   $<HTMLSelectElement>('#every').value = String(s.layer.every);
   input('#autoFx').checked = s.autoFx;
@@ -238,7 +247,7 @@ function tick() {
   const w = state.swap, at = w ? cellAt(w, pos) : -1;
   [...$('#cells').children].forEach((c, i) => { const v = w?.cells[i] ?? ''; c.className = `${v === '+' ? 'both' : v}${i === at ? ' at' : i < at ? ' past' : ''}`; c.textContent = v; });
   if (w) $('#swap p').textContent = pos < w.start ? `あと${Math.ceil(w.start - pos)}小節でつなぎます` : `つないでいます（残り${Math.max(1, Math.ceil(swapEnd(w) - pos))}小節）`;
-  for (const p of ['space', 'image'] as const) if (!input(`#${p}`).matches(':active')) input(`#${p}`).value = String(macros[p]);
+  for (const p of ['space', 'image', 'city'] as const) if (!input(`#${p}`).matches(':active')) input(`#${p}`).value = String(macros[p]);
   $('#clock b').textContent = live ? String(Math.floor(pos) + 1) : '–';
   $('#clock span').textContent = !live ? '停止中' : state.ending ? (pos < finalBar(state.ending) ? `終わりまで ${Math.ceil(finalBar(state.ending) - pos)}` : '余韻') : `次の区切り ${Math.ceil(q - (pos % q))}`;
   for (const b of document.querySelectorAll<HTMLElement>('[data-bar]')) b.textContent = live ? `あと${Math.max(1, Math.ceil(Number(b.dataset.bar) - pos))}小節` : '';

@@ -1,5 +1,6 @@
 import { guardLoops, readPoints } from '../compile';
-import { IMAGE_SLOTS, LAYER_MODES, type ImageAsset, type Layer, type Macros, type Screen } from '../types';
+import { IMAGE_SLOTS, LAYER_MODES, type CityAt, type ImageAsset, type Layer, type Macros, type Screen } from '../types';
+import { City, parseCity } from './city';
 
 // 頂点シェーダーとフラグメントシェーダーの両方で使う道具
 const TOOLS = `#version 300 es
@@ -81,6 +82,13 @@ void main(){
   x_out=vec4(c,1.);
 }`;
 
+/** 別に描いた街を、絵の上へ濃さを掛けて重ねる */
+const OVER = `#version 300 es
+precision highp float; uniform sampler2D x_city; uniform float x_opacity; out vec4 x_out;
+void main(){ x_out=texelFetch(x_city,ivec2(gl_FragCoord.xy),0)*x_opacity; }`;
+/** 建物をこれより減らすと街に見えないので、ここから先は解像度を下げる */
+const MIN_DETAIL = 0.4;
+
 interface Scene { id: string; bar: number; code: string; program: WebGLProgram }
 export type Uniforms = Record<'time' | 'bar' | 'beat' | 'kick' | 'snare' | 'hat' | 'bass' | 'synth' | 'voice', number>;
 
@@ -90,6 +98,22 @@ export class Visuals {
   private post!: WebGLProgram;
   private targets: { fb: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number }[] = [];
   private text!: WebGLTexture;
+  private over!: WebGLProgram;
+  private city: City | null = null;
+  /** 行き先。next は読み終えて、入れ替わるのを待っている街 */
+  private going: CityAt | undefined;
+  private next: City | null = null;
+  private rolling = false;
+  /** 入れ替える小節と、入れ替えた小節 */
+  private swapAt: number | undefined;
+  private leftAt: number | undefined;
+  private loading = 0;
+  private cityProblem = '';
+  /** 街だけを描く先。線がぎざぎざにならないよう複数点で描き、targets[3] へまとめる */
+  private cityBuffer!: { fb: WebGLFramebuffer; color: WebGLRenderbuffer; depth: WebGLRenderbuffer; w: number; h: number };
+  /** 街が現れ始めた小節。出ていない間は無い */
+  private cityFrom: number | undefined;
+  private detail = 1;
   private turn = 0;
   private scale = 1;
   private slow = 0;
@@ -110,11 +134,56 @@ export class Visuals {
     canvas.addEventListener('webglcontextrestored', () => {
       this.lost = false;
       this.texture = null;
+      this.city = this.next = null;
       this.loaded.clear();
       this.setImages(this.images, this.layer);
       this.setup();
       for (const k of ['visual', 'points'] as const) this.scenes[k] = this.scenes[k].map((s) => ({ ...s, program: this.compile(k, s.code) }));
+      if (this.going) void this.loadCity(this.going.area);
     });
+  }
+
+  /** 行き先が変わったら裏で読み始める。今の街は、着く小節まで出したままにする */
+  setCity(at: CityAt | undefined, playing: boolean) {
+    this.rolling = playing;
+    const before = this.going?.area;
+    this.going = at;
+    if (at && at.area !== before) void this.loadCity(at.area);
+  }
+
+  private async loadCity(area: string) {
+    this.cityProblem = '';
+    this.next?.dispose();
+    this.next = null;
+    this.swapAt = undefined;
+    const run = ++this.loading;
+    try {
+      const r = await fetch(`/city/${encodeURIComponent(area)}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = parseCity(await r.arrayBuffer());
+      if (run !== this.loading || this.lost) return; // 読んでいる間に行き先が変わった。描画が失われたときは、戻ってから読み直す
+      this.next = new City(this.gl, data, (v, f) => this.link(v, f));
+    } catch (e) { if (run === this.loading) this.cityProblem = `街「${area}」を表示できません: ${e instanceof Error ? e.message : e}`; }
+  }
+
+  /** 読み終えた街へ入れ替える。見えているときは前後1小節ずつゆがませ、そのゆがみ 0..1 を返す */
+  private travel(bar: number, seen: boolean): number {
+    if (this.next) {
+      const quiet = !seen || !this.city || !this.rolling;
+      // 読み終えるのが遅れたら、次の小節の頭へずらす
+      this.swapAt ??= this.going!.bar - bar > 0.25 ? this.going!.bar : Math.ceil(bar) + 1;
+      if (quiet || bar >= this.swapAt) {
+        this.city?.dispose();
+        this.city = this.next;
+        this.leftAt = quiet ? undefined : this.swapAt;
+        this.next = null;
+        this.swapAt = undefined;
+        this.detail = 1;
+      }
+    }
+    if (this.leftAt !== undefined && (bar < this.leftAt || bar >= this.leftAt + 1 || !this.rolling)) this.leftAt = undefined;
+    const near = this.leftAt !== undefined ? 1 - (bar - this.leftAt) : this.swapAt !== undefined ? Math.max(0, 1 - (this.swapAt - bar)) : 0;
+    return near * near * (3 - 2 * near);
   }
 
   setImages(images: ImageAsset[], layer: Layer) {
@@ -159,13 +228,15 @@ export class Visuals {
   private setup() {
     const gl = this.gl;
     this.post = this.link(COVER, POST);
+    this.over = this.link(COVER, OVER);
+    this.cityBuffer = { fb: gl.createFramebuffer(), color: gl.createRenderbuffer(), depth: gl.createRenderbuffer(), w: 0, h: 0 };
     const make = (filter: number) => {
       const tex = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]] as const) gl.texParameteri(gl.TEXTURE_2D, k, v);
       return tex;
     };
-    this.targets = [0, 1, 2].map(() => ({ fb: gl.createFramebuffer()!, tex: make(gl.LINEAR), w: 0, h: 0 })); // 0: 絵、1・2: 残像のため交互に使う
+    this.targets = [0, 1, 2, 3].map(() => ({ fb: gl.createFramebuffer()!, tex: make(gl.LINEAR), w: 0, h: 0 })); // 0: 絵、1・2: 残像のため交互に使う、3: 街
     this.text = make(gl.LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
   }
@@ -232,14 +303,18 @@ export class Visuals {
   cancel(id: string) { for (const k of ['visual', 'points'] as const) this.scenes[k] = this.scenes[k].filter((s) => s.id !== id); }
   codeAt(slot: Screen, bar: number) { const all = this.scenes[slot]; return (all.findLast((s) => s.bar <= bar) ?? all[0])?.code ?? ''; }
 
-  draw(u: Uniforms, m: Macros, show: { visual: boolean; points: boolean; light: number }) {
+  draw(u: Uniforms, m: Macros, show: { visual: boolean; points: boolean; city: boolean; light: number }) {
     const { gl, canvas } = this;
     if (this.lost) return;
     // 重い絵が来たら絵の解像度を下げて、なめらかさを優先する。文字は下げない
     const now = performance.now(), dt = now - this.last;
     this.last = now;
     if (dt < 250) this.slow = this.slow * 0.96 + (dt > 24 ? 1 : 0) * 0.04;
-    if (this.slow > 0.6 && this.scale > 0.35) { this.scale *= 0.8; this.slow = 0.2; }
+    const city = show.city ? m.city : 0;
+    if (city < 0.004) { this.cityFrom = undefined; this.detail = 1; }
+    // 街が出ているときは、先に低い建物を減らす。解像度を下げるより見た目が保てる
+    if (this.slow > 0.6 && this.cityFrom !== undefined && this.detail > MIN_DETAIL) { this.detail = Math.max(MIN_DETAIL, this.detail * 0.8); this.slow = 0.2; }
+    else if (this.slow > 0.6 && this.scale > 0.35) { this.scale *= 0.8; this.slow = 0.2; }
     // 仕上げと文字は画面の細かさに合わせ、絵は軽さを優先して1倍で描く
     const fine = Math.min(devicePixelRatio || 1, 2), cw = canvas.clientWidth, ch = canvas.clientHeight;
     const w = Math.max(1, Math.round(cw * fine)), h = Math.max(1, Math.round(ch * fine));
@@ -249,6 +324,8 @@ export class Visuals {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (show.visual) this.layerOf('visual', u, m, scene);
+    const warp = this.travel(u.bar, city >= 0.004);
+    if (city >= 0.004) this.paintCity(u, city, warp, scene);
     if (show.points) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
@@ -276,6 +353,44 @@ export class Visuals {
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
   }
 
+  private paintCity(u: Uniforms, opacity: number, warp: number, { w, h }: { w: number; h: number }) {
+    const gl = this.gl, b = this.cityBuffer;
+    if (!this.city) {
+      if (this.cityProblem) { this.onProblem(new Error(this.cityProblem)); this.cityProblem = ''; }
+      return;
+    }
+    if (this.cityFrom === undefined || u.bar < this.cityFrom) this.cityFrom = u.bar;
+    const resolved = this.target(3, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, b.fb);
+    if (b.w !== w || b.h !== h) {
+      const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) as number);
+      for (const [buffer, format, at] of [[b.color, gl.RGBA8, gl.COLOR_ATTACHMENT0], [b.depth, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]] as const) {
+        gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, buffer);
+      }
+      Object.assign(b, { w, h });
+    }
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.clearColor(0, 0, 0, 1);
+    this.city.draw({ bar: u.bar, kick: u.kick, hat: u.hat, bass: u.bass, reveal: Math.min(1, u.bar - this.cityFrom), warp, detail: this.detail }, w / h);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolved.fb);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
+
+    this.target(0, w, h);
+    gl.useProgram(this.over);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, resolved.tex);
+    gl.uniform1i(gl.getUniformLocation(this.over, 'x_city'), 0);
+    gl.uniform1f(gl.getUniformLocation(this.over, 'x_opacity'), opacity);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.BLEND);
+  }
+
   /** 今の1枚と、切り替え中なら前の1枚も描く */
   private layerOf(slot: Screen, u: Uniforms, m: Macros, size: { w: number; h: number }) {
     const gl = this.gl, all = this.scenes[slot];
@@ -285,7 +400,7 @@ export class Visuals {
     // 面は少しずつ塗り替え、点は光なので前のものを弱めながら重ねる
     if (mix < 1) this.paint(slot, all[i - 1]!, u, m, slot === 'points' ? 1 - mix : 1, size);
     this.paint(slot, next, u, m, mix, size);
-    if (mix === 1 && i > 0) { for (const s of all.slice(0, i)) gl.deleteProgram(s.program); this.scenes[slot] = all.slice(i); this.scale = Math.min(1, this.scale * 1.25); }
+    if (mix === 1 && i > 0) { for (const s of all.slice(0, i)) gl.deleteProgram(s.program); this.scenes[slot] = all.slice(i); this.scale = Math.min(1, this.scale * 1.25); this.detail = Math.min(1, this.detail * 1.25); }
   }
 
   private paint(slot: Screen, { program, code }: Scene, u: Uniforms, m: Macros, mix: number, size: { w: number; h: number }) {

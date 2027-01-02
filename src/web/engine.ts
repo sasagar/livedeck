@@ -19,7 +19,7 @@ export class Engine {
   private live: DeckId = 'A';
   private swap?: Swap;
   private eq: Record<DeckId, Eq> = { A: flatEq(), B: flatEq() };
-  private macros: Macros = { filter: 0, crush: 0, space: 0, kaleido: 0, glitch: 0, tile: 0, trail: 0, image: 0 };
+  private macros: Macros = { filter: 0, crush: 0, space: 0, kaleido: 0, glitch: 0, tile: 0, trail: 0, image: 0, city: 0 };
   private moves: Move[] = [];
   private ending?: Ending;
   private mute: Record<DeckId, Partial<Record<Part, boolean>>> = { A: {}, B: {} };

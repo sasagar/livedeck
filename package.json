@@ -8,11 +8,16 @@
   "scripts": {
     "start": "NODE_ENV=production bun src/server.ts",
     "riffs": "bun scripts/riffs.ts",
+    "city": "bun scripts/city.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@mapbox/vector-tile": "^3.0.0",
+    "@types/bun": "latest",
+    "draco3d": "^1.5.9",
+    "earcut": "^3.3.0",
+    "pbf": "^5.2.1"
   },
   "peerDependencies": {
     "typescript": "^7"

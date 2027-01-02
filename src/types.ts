@@ -20,6 +20,11 @@ export const LAYER_MODES = ['center', 'full', 'tile', 'mask'] as const;
 export interface Layer { mode: (typeof LAYER_MODES)[number]; /** 何小節ごとに次の画像へ替えるか */ every: number }
 export const LAYER_EVERY = [0.25, 0.5, 1, 2, 4, 8] as const;
 
+/** 街のデータ。id はファイル名、name はデータの中に書かれた地名 */
+export interface Area { id: string; name: string }
+/** bar は街が入れ替わる小節。過ぎていれば、もう着いている */
+export interface CityAt { area: string; bar: number }
+
 export type Macros = Record<Param, number>;
 export interface Track { code: string; by: string; mute: boolean }
 export interface Change { id: string; slot: Slot; code: string; bar: number; by: string; cue?: string; /** 音の担当だけ */ deck?: DeckId }
@@ -48,6 +53,7 @@ export interface State extends Settings {
   /** リフ集にあるジャンル */ genres: string[];
   visual: Track; points: Track; macros: Macros; moves: Move[]; ending?: Ending;
   images: ImageAsset[]; layer: Layer;
+  /** 手元にデータがある街 */ areas: Area[]; /** データが1つも無ければ無い */ city?: CityAt;
   queue: Change[]; inbox: InboxItem[]; log: LogLine[];
   crew: Record<string, { model: string; busy: boolean; ms: number; turns: number }>;
 }
@@ -63,6 +69,7 @@ export type Command =
   | { type: 'release'; params?: Param[] }
   | { type: 'layer'; mode?: Layer['mode']; every?: number; show?: number[]; opacity?: number }
   | { type: 'image'; slot: number; name?: string; on?: boolean; remove?: boolean }
+  | { type: 'city'; area: string }
   | { type: 'finish'; bars?: number }
   | { type: 'encore' }
   | { type: 'settings'; settings: Partial<Settings> }
@@ -79,7 +86,7 @@ export type ToStage =
 /** サーバーだけが再起動したとき、鳴っている内容をステージから返すためのもの */
 export interface Resume { bpm: number; quantum: number; showCode: boolean; intake: Settings['intake']; bar: number; 
   live: DeckId; swap?: Swap; decks: Record<DeckId, { genre: string; eq: Eq; codes: Record<Part, string>; mute: Record<Part, boolean> }>;
-  screens: Record<Screen, { code: string; mute: boolean }>;  macros: Macros; moves: Move[]; ending?: Ending; layer: Layer; now?: Cue }
+  screens: Record<Screen, { code: string; mute: boolean }>;  macros: Macros; moves: Move[]; ending?: Ending; layer: Layer; city?: CityAt; now?: Cue }
 export type FromStage =
   | { type: 'hello'; resume?: Resume }
   | { type: 'bar'; bar: number }

@@ -1,13 +1,14 @@
 import { beforeEach, expect, test } from 'bun:test';
 import { macrosAt } from '../src/automation';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Media, sniff } from '../src/media';
+import { Cities, Media, sniff } from '../src/media';
 import { endingMacros, light, plays } from '../src/ending';
 import { parsePlan } from '../src/crew';
 import { cleanCells, deckOn, eqAt, flatEq, offAt, styled, type Swap } from '../src/decks';
 import { Show } from '../src/show';
+import { parseCity } from '../src/web/city';
 import { AUTO, type ToStage } from '../src/types';
 
 let show: Show, sent: ToStage[], now: number;
@@ -314,4 +315,56 @@ test('指揮者は、映像の効果と次の曲を頼める', () => {
 test('拍ごとに刻む細かい動きも受け付ける', async () => {
   const points = Array.from({ length: 33 }, (_, i): [number, number] => [i * 0.125, i % 2]);
   expect((await show.dispatch({ type: 'automate', moves: [{ param: 'glitch', points }] }, 't')).ok).toBe(true);
+});
+
+test('街の濃さは範囲に収め、「すべて戻す」では消さない', async () => {
+  await show.dispatch({ type: 'mix', macros: { city: 3, kaleido: 0.5 } }, 't');
+  expect(show.state.macros).toMatchObject({ city: 1, kaleido: 0.5 });
+  await show.dispatch({ type: 'release' }, 't');
+  expect(show.state.macros).toMatchObject({ city: 1, kaleido: 0 });
+  await show.dispatch({ type: 'release', params: ['city'] }, 't');
+  expect(show.state.macros.city).toBe(0);
+});
+const withCities = async (f: (dir: string) => void | Promise<void>) => {
+  const dir = mkdtempSync(join(tmpdir(), 'livedeck-'));
+  const put = (file: string, meta: string) => { const b = Buffer.from(meta), n = Buffer.alloc(4); n.writeUInt32LE(b.length); writeFileSync(join(dir, file), Buffer.concat([Buffer.from('CITY'), n, b])); };
+  put('shibuya.city', '{"name":"渋谷"}');
+  put('asakusa.city', '{"name":"浅草"}');
+  writeFileSync(join(dir, 'broken.city'), '<html>');
+  put('Bad Name.city', '{"name":"x"}');
+  const quiet = console.error;
+  console.error = () => {};
+  try { await f(dir); } finally { console.error = quiet; rmSync(dir, { recursive: true }); }
+};
+test('街の一覧は置いたデータから作り、一覧にあるものだけを渡す', () => withCities(async (dir) => {
+  const cities = new Cities(dir);
+  expect(cities.list).toEqual([{ id: 'asakusa', name: '浅草' }, { id: 'shibuya', name: '渋谷' }]);
+  expect(await cities.serve('shibuya').text()).toStartWith('CITY');
+  for (const bad of ['broken', 'Bad Name', '../shibuya', 'shibuya.city', '__proto__']) expect(cities.serve(bad).status).toBe(404);
+  expect(new Cities(join(dir, 'none')).list).toEqual([]);
+}));
+test('街は、ゆがませる1小節を残した区切りで入れ替わる', () => withCities(async (dir) => {
+  const s = new Show(() => {}, () => {}, () => now, undefined, new Cities(dir));
+  expect(s.state.city).toEqual({ area: 'shibuya', bar: 0 });
+  expect((await s.dispatch({ type: 'city', area: 'asakusa' }, 't')).bar).toBe(0); // 止まっているときはすぐ
+  s.setStage(true);
+  await s.dispatch({ type: 'settings', settings: { playing: true } }, '操作', true);
+  s.fromStage({ type: 'bar', bar: 2 });
+  expect((await s.dispatch({ type: 'city', area: 'shibuya' }, 't')).bar).toBe(4);
+  s.fromStage({ type: 'bar', bar: 7 });
+  expect((await s.dispatch({ type: 'city', area: 'asakusa' }, 't')).bar).toBe(12);
+  expect((await s.dispatch({ type: 'city', area: 'mars' }, 't')).ok).toBe(false);
+  expect(s.state.city).toEqual({ area: 'asakusa', bar: 12 });
+}));
+test('街のデータを読み、違う形式は断る', () => {
+  const meta = JSON.stringify({ sections: { vertices: [0, 6], faces: [12, 3], edges: [24, 2], roads: [32, 4], terrain: [40, 1], water: [44, 1] } });
+  const head = new TextEncoder().encode(meta + ' '.repeat((4 - (meta.length % 4)) % 4)), bytes = new Uint8Array(8 + head.length + 48), view = new DataView(bytes.buffer);
+  bytes.set(new TextEncoder().encode('CITY'));
+  view.setUint32(4, head.length, true);
+  bytes.set(head, 8);
+  view.setInt16(8 + head.length + 2, -25, true);
+  view.setUint32(8 + head.length + 12, 7, true);
+  const city = parseCity(bytes.buffer);
+  expect([city.vertices.length, city.vertices[1], city.faces[0], city.water.length]).toEqual([6, -25, 7, 1]);
+  expect(() => parseCity(new TextEncoder().encode('<!doctype html>').buffer as ArrayBuffer)).toThrow('.city');
 });

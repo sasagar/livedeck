@@ -1,11 +1,11 @@
 // 進行の中枢。操作画面・HTTP・MCP・AI のどこから来た指示も dispatch() だけを通る。
-import { cleanMove, GESTURES, isOver, lengthOf, PARAMS, type MoveSpec, type Param } from './automation';
+import { cleanMove, GESTURES, isOver, lengthOf, PARAMS, STAYS, type MoveSpec, type Param } from './automation';
 import { checkPoints, checkVisual, compileMusic } from './compile';
 import { cleanCells, cleanEqMove, DECKS, EQ, flatEq, other, styled, STYLES, swapEnd, type DeckId, type EqMove, type Swap } from './decks';
 import { ENDING_BARS, finalBar, TAIL } from './ending';
 import { DEFAULT_PARTS, DEFAULT_POINTS, DEFAULT_VISUAL } from './defaults';
 import { GENRES, RIFFS } from './riffs';
-import type { Media } from './media';
+import type { Cities, Media } from './media';
 import { AUTO, OPERATOR, LAYER_EVERY, LAYER_MODES, PARTS, SCREENS, SLOTS, isPart, type Change, type Command, type Cue, type Deck, type FromStage, type InboxItem, type LogLine, type Macros, type Part, type Resume, type Settings, type Slot, type State, type ToStage } from './types';
 
 export interface Result { ok: boolean; message: string; id?: string; bar?: number }
@@ -27,8 +27,8 @@ const newState = (): State => {
     bar: 0, stage: false, next: [],
     decks, live: 'A', focus: 'A', parts: decks.A.parts, genres: GENRES,
     visual: { code: DEFAULT_VISUAL, by: '手本', mute: false }, points: { code: DEFAULT_POINTS, by: '手本', mute: false },
-    macros: { filter: 0, crush: 0, space: 0, kaleido: 0, glitch: 0, tile: 0, trail: 0, image: 0 },
-    images: [], layer: { mode: 'center', every: 1 },
+    macros: { filter: 0, crush: 0, space: 0, kaleido: 0, glitch: 0, tile: 0, trail: 0, image: 0, city: 0 },
+    images: [], areas: [], layer: { mode: 'center', every: 1 },
     moves: [], queue: [], inbox: [], log: [], crew: {},
   };
 };
@@ -45,8 +45,11 @@ export class Show {
   /** 起動してからまだ何も指示を受けていない */
   private fresh = true;
 
-  constructor(private toStage: (m: ToStage) => void, private changed: () => void, private now = () => performance.now(), readonly media?: Media) {
+  constructor(private toStage: (m: ToStage) => void, private changed: () => void, private now = () => performance.now(), readonly media?: Media, readonly cities?: Cities) {
     if (media) this.state.images = media.list;
+    this.state.areas = cities?.list ?? [];
+    const first = this.state.areas.find((a) => a.id === 'shibuya') ?? this.state.areas[0];
+    if (first) this.state.city = { area: first.id, bar: 0 };
   }
 
   /** 音楽コードの検査。サーバーでは、時間切れで止められる別スレッド版に差し替える */
@@ -152,9 +155,9 @@ export class Show {
         return this.automate(specs, g && 'intoBoundary' in g ? this.boundary(length + 0.15) - length : soon, by);
       }
       case 'release': {
-        const params = c.params ?? PARAMS.filter((p) => p !== 'image' || s.moves.some((m) => m.param === p));
+        const params = c.params ?? PARAMS.filter((p) => !STAYS.includes(p) || s.moves.some((m) => m.param === p));
         s.moves = s.moves.filter((m) => !params.includes(m.param));
-        for (const p of params) if (c.params || p !== 'image') s.macros[p] = 0; // 出しっぱなしの画像は「すべて戻す」では消さない
+        for (const p of params) if (c.params || !STAYS.includes(p)) s.macros[p] = 0;
         this.sync();
         return { ok: true, message: 'つまみを戻しました' };
       }
@@ -180,6 +183,16 @@ export class Show {
         s.images = this.media.list;
         this.sync();
         return { ok: true, message: c.remove ? '画像を外しました' : '画像の設定を変えました' };
+      }
+      case 'city': {
+        const area = s.areas.find((a) => a.id === c.area);
+        if (!area) throw new Error(s.areas.length ? `街は ${s.areas.map((a) => a.id).join(', ')} のどれかです` : '街のデータがありません。media/city/ に置いて起動し直してください');
+        if (s.city?.area === area.id) return { ok: true, message: `${area.name}が選ばれています`, bar: s.city.bar };
+        // 手前の1小節をかけて街をゆがませるので、そのぶん先の区切りにする
+        s.city = { area: area.id, bar: this.running() ? this.boundary(1.3) : 0 };
+        this.log(by, `街を${area.name}へ`, 'ok');
+        this.sync();
+        return { ok: true, bar: s.city.bar, message: s.city.bar ? `${s.city.bar + 1} 小節目の頭で${area.name}に着きます` : `${area.name}に変えました` };
       }
       case 'finish': {
         const bars = c.bars ?? 8;
@@ -425,6 +438,7 @@ export class Show {
     this.state.playing = playing;
     this.state.bar = 0;
     this.state.ending = undefined;
+    if (this.state.city) this.state.city.bar = 0;
     this.barAt = this.now();
     this.commit(Infinity);
     this.rewind(0);
@@ -544,6 +558,7 @@ export class Show {
     s.swap = r.swap;
     this.setFocus(r.swap && r.bar >= r.swap.start ? r.swap.to : r.live);
     Object.assign(s, { bpm: r.bpm, quantum: r.quantum, showCode: r.showCode, intake: r.intake, macros: r.macros, moves: r.moves, ending: r.ending, layer: r.layer, now: r.now, playing: true });
+    if (r.city && s.areas.some((a) => a.id === r.city!.area)) s.city = r.city;
     this.fresh = false;
     this.log('ステージ', '演奏中の内容を引き継ぎました');
   }
@@ -552,7 +567,7 @@ export class Show {
     this.state.stage = connected;
     // 予約はステージ側にしか載っていないので、つなぎ直したら今の状態にまとめる
     this.commit(Infinity);
-    if (connected) { this.state.bar = bar ?? 0; this.barAt = this.now(); if (bar === undefined) { this.state.ending = undefined; this.settleDecks(); this.later = []; this.rewind(0); } }
+    if (connected) { this.state.bar = bar ?? 0; this.barAt = this.now(); if (bar === undefined) { this.state.ending = undefined; if (this.state.city) this.state.city.bar = 0; this.settleDecks(); this.later = []; this.rewind(0); } }
     this.log('ステージ', connected ? '接続しました' : '切断しました', connected ? 'info' : 'error');
     if (connected) this.sync();
   }
@@ -572,6 +587,7 @@ export function summarize(c: Command): string {
     case 'release': return `FX を戻す ${c.params?.join('・') ?? '（すべて）'}`;
     case 'layer': return `画像レイヤー ${JSON.stringify({ ...c, type: undefined })}`;
     case 'image': return `${c.slot} 番の画像を${c.remove ? '外す' : '変更'}`;
+    case 'city': return `街を ${c.area} へ`;
     case 'finish': return `${c.bars ?? 8} 小節で締める`;
     case 'encore': return '締めるのをやめる';
     case 'settings': return `設定 ${JSON.stringify(c.settings)}`;

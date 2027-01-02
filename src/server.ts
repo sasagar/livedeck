@@ -4,7 +4,7 @@ import { GESTURE_NAMES, MAX_KNOTS, PARAMS } from './automation';
 import { Crew } from './crew';
 import { join } from 'node:path';
 import { handleMcp } from './mcp';
-import { Media } from './media';
+import { Cities, Media } from './media';
 import { checkPoints, checkVisual, PHRASE } from './compile';
 import { CELLS, DECKS, EQ, STYLE_NAMES, type Style } from './decks';
 import { canSay, say } from './say';
@@ -19,12 +19,14 @@ type Socket = ServerWebSocket<{ role: 'stage' | 'control' }>;
 let stageSocket: Socket | undefined;
 const controls = new Set<Socket>();
 
+const mediaDir = process.env.MEDIA_DIR ?? join(import.meta.dir, '../media');
 let flush: Timer | undefined;
 const show = new Show(
   (m: ToStage) => { stageSocket?.send(JSON.stringify(m)); },
   () => { flush ??= setTimeout(() => { flush = undefined; const s = JSON.stringify(show.state); for (const c of controls) c.send(s); }, 30); },
   undefined,
-  new Media(process.env.MEDIA_DIR ?? join(import.meta.dir, '../media')),
+  new Media(mediaDir),
+  new Cities(join(mediaDir, 'city')),
 );
 const crew = new Crew(show, () => controls.size > 0, { music: process.env.MUSIC_MODEL ?? 'opus', visual: process.env.VISUAL_MODEL ?? 'haiku', assist: process.env.ASSIST_MODEL ?? 'haiku' });
 show.director = crew;
@@ -44,6 +46,7 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('release'), params: z.array(z.enum(PARAMS)).optional() }),
   z.object({ type: z.literal('layer'), mode: z.enum(LAYER_MODES).optional(), every: z.number().optional(), show: z.array(z.number().int()).max(8).optional(), opacity: z.number().optional() }),
   z.object({ type: z.literal('image'), slot: z.number().int(), name: z.string().max(100).optional(), on: z.boolean().optional(), remove: z.boolean().optional() }),
+  z.object({ type: z.literal('city'), area: z.string().max(40) }),
   z.object({ type: z.literal('finish'), bars: z.number().optional() }),
   z.object({ type: z.literal('encore') }),
   z.object({ type: z.literal('settings'), settings: z.object({ bpm: z.number(), playing: z.boolean(), quantum: z.number(), auto: z.boolean(), autoFx: z.boolean(), intake: z.enum(['open', 'approve']), showCode: z.boolean(), blackout: z.boolean() }).partial() }),
@@ -58,7 +61,7 @@ const unit = z.number().min(0).max(1), code = z.string().max(5000);
 const eq = z.object({ low: unit, high: unit, vol: unit });
 const deckSchema = z.object({ genre: z.string().max(40), eq, codes: byPart(code), mute: byPart(z.boolean()) });
 const screen = z.object({ code, mute: z.boolean() });
-const macros = z.object(Object.fromEntries(PARAMS.map((p) => [p, z.number().min(-1).max(1)])) as Record<(typeof PARAMS)[number], z.ZodNumber>);
+const macros = z.object(Object.fromEntries(PARAMS.map((p) => [p, z.number().min(-1).max(1).default(0)])) as Record<(typeof PARAMS)[number], z.ZodDefault<z.ZodNumber>>); // 開いたままの古いステージは、後から増えたつまみを送ってこない
 const resumeSchema = z.object({
   bpm: z.number().min(60).max(200), quantum: z.number().int().min(1).max(64), showCode: z.boolean(), intake: z.enum(['open', 'approve']), bar: count,
   live: deck, decks: z.object({ A: deckSchema, B: deckSchema }), screens: z.object({ visual: screen, points: screen }), macros,
@@ -67,6 +70,7 @@ const resumeSchema = z.object({
   moves: z.array(z.object({ param: z.enum(PARAMS), points: z.array(z.tuple([z.number(), z.number()])).min(2).max(MAX_KNOTS), loop: z.boolean().optional(), id: z.string().max(20), start: count, by: z.string().max(40), cue: z.string().max(20).optional() })).max(16),
   ending: z.object({ start: count, bars: count, by: z.string().max(40) }).optional(),
   layer: z.object({ mode: z.enum(LAYER_MODES), every: z.number().min(0.25).max(8) }),
+  city: z.object({ area: z.string().max(40), bar: count }).optional(),
   now: z.object({ id: z.string().max(20), by: z.string().max(40), text: z.string().max(200), caption: z.string().max(60), bar: count.optional(), slots: z.partialRecord(slot, z.enum(['writing', 'ready', 'failed'])) }).optional(),
 });
 const stageSchema = z.discriminatedUnion('type', [
@@ -137,6 +141,7 @@ const server = Bun.serve<{ role: 'stage' | 'control' }>({
       },
     },
     '/media/:id': (req: Bun.BunRequest<'/media/:id'>) => (local(req) ? show.media!.serve(req.params.id) : deny()),
+    '/city/:area': (req: Bun.BunRequest<'/city/:area'>) => (local(req) ? show.cities!.serve(req.params.area) : deny()),
     '/api/say': async (req: Request) => {
       const site = req.headers.get('sec-fetch-site');
       if (!local(req) || (site && site !== 'same-origin')) return deny();

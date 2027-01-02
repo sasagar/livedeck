@@ -58,6 +58,10 @@
     <label class="row">濃さ <input id="image" type="range" min="0" max="1" step="0.01"></label>
     <div class="row"><select id="mode" aria-label="画像の出し方"><option value="center">中央に出す<option value="full">全面に広げる<option value="tile">敷き詰める<option value="mask">形で抜く</select>
     <select id="every" aria-label="画像の切り替え"><option value="0.25">1拍ごと<option value="0.5">2拍ごと<option value="1">1小節ごと<option value="2">2小節ごと<option value="4">4小節ごと<option value="8">8小節ごと</select></div>
+    <h2>街</h2>
+    <div class="row"><select id="area" aria-label="街のエリア"></select> <span id="fly"></span></div>
+    <label class="row">濃さ <input id="city" type="range" min="0" max="1" step="0.01"></label>
+    <p><small>3D都市モデル：国土交通省 PLATEAU、地図：国土地理院（加工して作成）</small></p>
     <h2>承認待ち</h2><ul id="inbox"></ul>
     <h2>記録</h2><ol id="log"></ol>
   </aside>

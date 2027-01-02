@@ -1,7 +1,9 @@
 // つまみの自動操作。「何小節目から、どう動かすか」だけを持ち、値は現在位置から計算する。
 // ステージ・操作画面・サーバーが同じ計算をするので、音とも画面ともずれない。
-export const PARAMS = ['filter', 'crush', 'space', 'kaleido', 'glitch', 'tile', 'trail', 'image'] as const;
-/** 映像だけに効くもの */
+export const PARAMS = ['filter', 'crush', 'space', 'kaleido', 'glitch', 'tile', 'trail', 'image', 'city'] as const;
+/** 出しっぱなしにする「濃さ」。「すべて戻す」では消さない */
+export const STAYS: readonly Param[] = ['image', 'city'];
+/** 映像の効果の担当（AI）が動かせるもの */
 export const PICTURE_PARAMS = ['kaleido', 'glitch', 'tile', 'trail', 'image'] as const satisfies readonly Param[];
 export type Param = (typeof PARAMS)[number];
 /** [先頭からの小節数, 値]。間は直線でつなぐ */

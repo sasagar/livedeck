@@ -27,6 +27,7 @@ function receive(m: ToStage) {
       state = m.state;
       engine.apply(state);
       visuals.setImages(state.images, state.layer);
+      visuals.setCity(state.city, engine.playing);
       if (wasPlaying !== engine.playing) reported = -1;
       $('#now').textContent = state.showCode && !state.blackout ? state.now?.caption ?? '' : ''; // 見た目の文字は映像の中にある。これは読み上げ用
       break;
@@ -61,7 +62,7 @@ function connect() {
     const bar = Math.floor(engine.cycle());
     reported = -1;
     send({ type: 'hello', resume: engine.playing && state ? {
-      bpm: state.bpm, quantum: state.quantum, showCode: state.showCode, intake: state.intake, macros: state.macros, moves: state.moves, ending: state.ending, layer: state.layer, now: state.now, bar,
+      bpm: state.bpm, quantum: state.quantum, showCode: state.showCode, intake: state.intake, macros: state.macros, moves: state.moves, ending: state.ending, layer: state.layer, city: state.city, now: state.now, bar,
       live: state.live, swap: state.swap, decks: { A: deckNow('A', bar), B: deckNow('B', bar) },
       screens: { visual: { code: visuals.codeAt('visual', bar), mute: state.visual.mute }, points: { code: visuals.codeAt('points', bar), mute: state.points.mute } },
     } : undefined });
@@ -82,7 +83,7 @@ function frame() {
     time: performance.now() / 1000, bar, beat: (bar * 4) % 1,
     kick: env(['bd'], 7), snare: env(['sd', 'cp', 'rim'], 9), hat: env(['hh', 'oh'], 18),
     bass: engine.envelope((h) => h.part === 'bass', 8), synth: engine.envelope((h) => h.part === 'synth', 6), voice: engine.envelope((h) => h.part === 'voice', 2),
-  }, engine.macrosAt(bar), { visual: !state.blackout && !state.visual.mute, points: !state.blackout && !state.points.mute, light: state.blackout ? 0 : glow });
+  }, engine.macrosAt(bar), { city: !state.blackout, visual: !state.blackout && !state.visual.mute, points: !state.blackout && !state.points.mute, light: state.blackout ? 0 : glow });
 }
 
 // 描画が止まる背面タブでも小節の報告は続ける

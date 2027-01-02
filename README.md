@@ -74,6 +74,19 @@ bun run start
 - **点描に**: 「faceの画像を点で描いて」のように頼むと、頂点シェーダー担当が写真や顔を点の集まりにします。
 - **外から登録**: `curl --data-binary @logo.png 'localhost:4747/api/media?name=logo'`。操作画面で選ぶか `layer` で指定するまで表示されません。
 
+## 街
+
+実在の街の3D都市モデルを映像の層として重ねられます（試作）。操作画面の「街」の「濃さ」を上げると出て、0 で描画も止まります。探知波はキック、高い建物の輪郭はハット、壁の等高線はベースに反応し、スイープは2小節、カメラは16小節で1周します。
+
+- **エリアを選ぶ**: 裏で読み込み、次の区切りで入れ替わります。街が見えているときは、前後1小節ずつゆがみます。
+- **外から**: MCP は `set_city`、HTTP は `{"type":"city","area":"asakusa"}`。濃さは `mix` の `city` で変えます。
+
+データは Git に含めていません。`media/city/` に `.city` ファイルを置いて起動し直すと、選択欄に出ます。無くても、街以外はそのまま動きます。
+
+- **街を増やす**: `scripts/areas.ts` に中心の座標と市区町村コードなどを書き、`bun run city haneda` のように実行すると、公開データを取得して `media/city/` に作ります。建物は PLATEAU のものを使います。PLATEAU にない街は `footprints: true` にすると、国土地理院の地図の建物の形を立ち上げます。地図に高さはないので、調べて書いたもの以外は仮の高さです（成田・関西・中部・新千歳・神戸・仙台・広島・鹿児島・長崎・小松の各空港）。
+
+3D都市モデル：国土交通省 [PLATEAU](https://www.mlit.go.jp/plateau/)（加工して作成）。建物を絞り込み、辺を抽出し、座標を10cm単位に丸めています。`bun run city` で作る街の道路・線路・滑走路・水面・地面の高さは、国土地理院の[ベクトルタイル](https://github.com/gsi-cyberjapan/optimal_bvmap)と[標高タイル](https://maps.gsi.go.jp/development/ichiran.html)を加工して作成しています。一部の空港のターミナルと管制塔の位置などは [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) を参照しました。
+
 ## 終わらせ方
 
 - **締める**: 次の区切りから、シンセ → ベース → ドラムの順に抜けます。最後の一打を響かせながら暗転し、余韻のあと自動で止まります。長さは16・8・4小節、または「次の頭で一打」。途中で「締めるのをやめる」こともできます。
@@ -94,7 +107,7 @@ curl localhost:4747/api/command -H 'content-type: application/json' \
   -d '{"type":"direct","text":"ベースをうねらせて","by":"コメント欄"}'
 ```
 
-`type` は `direct`（言葉）、`code`（コード）、`next`（次の曲を書かせる）、`swap`（デッキをつなぐ）、`eq`（デッキの音質）、`mix`（ミュートとつまみ）、`automate` と `release`（つまみの自動操作）、`layer`（画像の出し方）、`settings`、`cancel`。現在の状態は `GET /api/state`。
+`type` は `direct`（言葉）、`code`（コード）、`next`（次の曲を書かせる）、`swap`（デッキをつなぐ）、`eq`（デッキの音質）、`mix`（ミュートとつまみ）、`automate` と `release`（つまみの自動操作）、`layer`（画像の出し方）、`city`（街のエリア）、`settings`、`cancel`。現在の状態は `GET /api/state`。
 
 ## 安全のための制限
 
